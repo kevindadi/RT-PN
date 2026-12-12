@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import "@xyflow/react/dist/style.css";
 import {
   Background,
   Controls,
@@ -10,12 +11,17 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
+import { Eye, Play, RefreshCw, X } from "lucide-react";
 
+import { normalizeHexAddress, type LoopBoundRow } from "./binary/hardwareProfile";
+import { useI18n } from "./i18n/context";
+import { TermHelp } from "./i18n/TermHelp";
 import { Mermaid } from "./Mermaid";
 import type {
   BinaryCfgBlock,
   BinaryCfgEdge,
   BinaryFunctionCfg,
+  BinaryFunctionRow,
 } from "./types";
 
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -77,6 +83,7 @@ type CfgNodeData = {
   entry: boolean;
   selected: boolean;
   onPath: boolean;
+  loopBound?: number;
   onSelect?: () => void;
 };
 
@@ -93,7 +100,7 @@ function cyclesLabel(block: BinaryCfgBlock): string {
   const min = block.cycles?.min;
   const max = block.cycles?.max;
   if (min === undefined && max === undefined) return "";
-  return `${min ?? "?"}-${max ?? "?"} cy`;
+  return min === max ? `${max} cy` : `${min ?? "?"}..${max ?? "?"} cy`;
 }
 
 function CfgBlockCard({ data }: NodeProps<CfgNode>) {
@@ -101,12 +108,17 @@ function CfgBlockCard({ data }: NodeProps<CfgNode>) {
   const instructions = block.instructions?.length ?? 0;
   return (
     <div
-      className={`cfg-node ${data.entry ? "entry" : ""} ${data.selected ? "selected" : ""} ${data.onPath ? "on-path" : ""} term-${(block.terminator ?? "none").replace(/[^a-z]/g, "")}`}
+      className={`cfg-node ${data.entry ? "entry" : ""} ${data.selected ? "selected" : ""} ${
+        data.onPath ? "on-path" : ""
+      } term-${(block.terminator ?? "none").replace(/[^a-z]/g, "")}`}
     >
       <Handle type="target" position={Position.Left} className="flow-handle" />
       <div className="cfg-node-head">
         <span className="cfg-node-address">{block.address ?? block.id}</span>
         {data.entry && <span className="cfg-node-entry">ENTRY</span>}
+        {data.loopBound !== undefined && (
+          <span className="cfg-node-loop">x{data.loopBound}</span>
+        )}
       </div>
       <div className="cfg-node-meta">
         <span>{block.terminator ?? "fallthrough"}</span>
@@ -129,8 +141,8 @@ function CfgBlockCard({ data }: NodeProps<CfgNode>) {
 }
 
 const nodeTypes = { cfgBlock: CfgBlockCard };
-const BLOCK_WIDTH = 196;
-const BLOCK_HEIGHT = 88;
+const BLOCK_WIDTH = 204;
+const BLOCK_HEIGHT = 90;
 const HANDLE_SIZE = 6;
 
 function layoutCfg(
@@ -185,13 +197,27 @@ function layoutCfg(
     return {
       id: block.id,
       type: "cfgBlock",
-      position: { x: level * 300, y: row * 128 },
+      position: { x: level * 300, y: row * 130 },
       width: BLOCK_WIDTH,
       height: BLOCK_HEIGHT,
       ariaLabel: `Basic block ${block.address ?? block.id}`,
       handles: [
-        { type: "target", position: Position.Left, x: 0, y: (BLOCK_HEIGHT - HANDLE_SIZE) / 2, width: HANDLE_SIZE, height: HANDLE_SIZE },
-        { type: "source", position: Position.Right, x: BLOCK_WIDTH - HANDLE_SIZE, y: (BLOCK_HEIGHT - HANDLE_SIZE) / 2, width: HANDLE_SIZE, height: HANDLE_SIZE },
+        {
+          type: "target",
+          position: Position.Left,
+          x: 0,
+          y: (BLOCK_HEIGHT - HANDLE_SIZE) / 2,
+          width: HANDLE_SIZE,
+          height: HANDLE_SIZE,
+        },
+        {
+          type: "source",
+          position: Position.Right,
+          x: BLOCK_WIDTH - HANDLE_SIZE,
+          y: (BLOCK_HEIGHT - HANDLE_SIZE) / 2,
+          width: HANDLE_SIZE,
+          height: HANDLE_SIZE,
+        },
       ],
       data: { block, entry: block.id === start, selected: false, onPath: false },
     };
@@ -217,50 +243,96 @@ function layoutCfg(
 
 function BlockInstructions({
   block,
+  existingBound,
   onSetLoopBound,
+  onJumpToCallee,
+  onTriggerRerun,
 }: {
   block: BinaryCfgBlock;
+  existingBound?: number;
   onSetLoopBound?: (headerAddress: string, bound: number) => void;
+  onJumpToCallee?: (selector: string) => void;
+  onTriggerRerun?: () => void;
 }) {
-  const [boundDraft, setBoundDraft] = useState("16");
+  const { m, s } = useI18n();
+  const [boundDraft, setBoundDraft] = useState(String(existingBound ?? 16));
+  const [stagedFeedback, setStagedFeedback] = useState(false);
+
+  useEffect(() => {
+    setBoundDraft(String(existingBound ?? 16));
+    setStagedFeedback(false);
+  }, [block.id, existingBound]);
+
   return (
     <div className="cfg-instructions">
       <div className="cfg-inst-head">
-        <span className="sem-eyebrow">BLOCK {block.address ?? block.id}</span>
-        <span className="mono faint">
-          {block.terminator ?? "fallthrough"} | {cyclesLabel(block) || "no cycle data"} |{" "}
-          {block.size ?? "?"} bytes
-        </span>
+        <div className="wb-panel-heading" style={{ marginBottom: 4 }}>
+          <span className="sem-eyebrow">{m.elf.cfgBlockSelectedEyebrow}</span>
+          {existingBound !== undefined && (
+            <span className="wb-step-badge wb-step-badge-ok mono">
+              {s.elfSub.cfgCurrentLoopBadge}: {existingBound}x
+            </span>
+          )}
+        </div>
+        <div className="mono" style={{ fontWeight: 600, fontSize: 13.5 }}>
+          {block.address ?? block.id}
+        </div>
+        <div className="mono faint">
+          {block.terminator ?? "fallthrough"} | {cyclesLabel(block) || "-"} |{" "}
+          {block.size ?? "?"} B
+        </div>
+
         {onSetLoopBound && block.address && (
-          <div className="tm-inline-toggle" style={{ marginTop: 6 }}>
-            <input
-              type="number"
-              min={1}
-              className="tm-small-num"
-              aria-label="Loop bound iterations"
-              value={boundDraft}
-              onChange={(e) => setBoundDraft(e.target.value)}
-            />
+          <div className="cfg-loop-box">
+            <label className="tm-inline-toggle">
+              <span>
+                {m.elf.cfgSetLoopBoundLabel} <TermHelp term="loop_bound" />
+              </span>
+              <input
+                type="number"
+                min={1}
+                className="tm-small-num"
+                aria-label={m.elf.cfgSetLoopBoundLabel}
+                value={boundDraft}
+                onChange={(e) => setBoundDraft(e.target.value)}
+              />
+            </label>
             <button
               type="button"
-              className="btn small accent"
+              className="wb-button tm-mini-btn"
               onClick={() => {
                 const n = Math.max(1, Math.round(Number(boundDraft) || 1));
                 onSetLoopBound(block.address!, n);
+                setStagedFeedback(true);
               }}
             >
-              Set loop bound
+              {m.elf.cfgSetLoopBoundBtn}
             </button>
           </div>
         )}
+        {stagedFeedback && (
+          <div className="cfg-staged-hint">
+            <span>{m.elf.cfgLoopBoundStagedHint}</span>
+            {onTriggerRerun && (
+              <button
+                type="button"
+                className="wb-button wb-primary tm-mini-btn"
+                onClick={onTriggerRerun}
+              >
+                <Play size={12} /> {m.toolbar.rerunTimingDirty}
+              </button>
+            )}
+          </div>
+        )}
       </div>
+
       {Boolean(block.instructions?.length) ? (
         <table className="bin-table cfg-inst-table">
           <thead>
             <tr>
-              <th align="left">address</th>
-              <th align="left">instruction</th>
-              <th align="left">source</th>
+              <th align="left">{s.elfSub.cfgColAddr}</th>
+              <th align="left">{s.elfSub.cfgColAsm}</th>
+              <th align="left">{s.elfSub.cfgColSrc}</th>
             </tr>
           </thead>
           <tbody>
@@ -279,11 +351,12 @@ function BlockInstructions({
               >
                 <td className="mono">{instruction.address ?? "-"}</td>
                 <td className="mono cfg-insn-text">
-                  {instruction.text ?? `${instruction.mnemonic ?? ""} ${instruction.operands ?? ""}`}
+                  {instruction.text ??
+                    `${instruction.mnemonic ?? ""} ${instruction.operands ?? ""}`}
                 </td>
                 <td className="mono faint">
                   {instruction.source?.file
-                    ? `${instruction.source.file}:${instruction.source.line ?? "?"}`
+                    ? `${instruction.source.file.split(/[\\/]/).pop()}:${instruction.source.line ?? "?"}`
                     : "-"}
                 </td>
               </tr>
@@ -291,21 +364,40 @@ function BlockInstructions({
           </tbody>
         </table>
       ) : (
-        <p className="wb-muted">No instruction details are available for this block in the saved CFG.</p>
+        <p className="wb-muted" style={{ padding: 12 }}>
+          {s.elfSub.cfgNoInsnHint}
+        </p>
       )}
+
       {(block.calls?.length ?? 0) > 0 && (
         <div className="cfg-block-calls">
-          <span className="sem-eyebrow">CALLS</span>
-          {(block.calls ?? []).map((call, index) => (
-            <span key={index} className="cfg-call-chip">
-              {String(
+          <span className="sem-eyebrow">{m.elf.cfgCallsEyebrow}</span>
+          <div className="tm-edge-list" style={{ marginTop: 6 }}>
+            {(block.calls ?? []).map((call, index) => {
+              const rawTarget = String(
                 (call.target_function as string | undefined) ??
                   (call.target as string | undefined) ??
                   (call.site as string | undefined) ??
                   "call",
-              )}
-            </span>
-          ))}
+              );
+              const cleanSelector = rawTarget.replace(/^fn:/, "");
+              return onJumpToCallee && !call.unresolved ? (
+                <button
+                  key={index}
+                  type="button"
+                  className="cfg-call-chip cfg-call-chip-btn mono"
+                  title={m.elf.cfgJumpToCalleeTitle}
+                  onClick={() => onJumpToCallee(cleanSelector)}
+                >
+                  -&gt; {cleanSelector}
+                </button>
+              ) : (
+                <span key={index} className="cfg-call-chip mono">
+                  {rawTarget}
+                </span>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
@@ -317,24 +409,52 @@ export function BinaryCfg({
   loading,
   error,
   selector,
+  functionRows,
+  loopBounds,
   highlightPath,
+  hasProgramGraph,
+  onSelectFunction,
+  onClearHighlightPath,
+  onOpenProgramGraph,
   onReload,
   onSetLoopBound,
+  onTriggerRerun,
 }: {
   cfg: BinaryFunctionCfg | null;
   loading: boolean;
   error: string | null;
   selector: string;
+  functionRows?: BinaryFunctionRow[];
+  loopBounds?: LoopBoundRow[];
   highlightPath?: string[] | null;
+  hasProgramGraph?: boolean;
+  onSelectFunction?: (selector: string) => void;
+  onClearHighlightPath?: () => void;
+  onOpenProgramGraph?: () => void;
   onReload: () => void;
   onSetLoopBound?: (headerAddress: string, bound: number) => void;
+  onTriggerRerun?: () => void;
 }) {
+  const { m, s } = useI18n();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<"graph" | "text" | "mmd">("graph");
 
   useEffect(() => {
     setSelectedId(cfg?.entry ?? cfg?.blocks[0]?.id ?? null);
   }, [cfg]);
+
+  const loopBoundMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const lb of loopBounds ?? []) {
+      map.set(normalizeHexAddress(lb.header).toLowerCase(), lb.bound);
+    }
+    return map;
+  }, [loopBounds]);
+
+  const boundForBlock = (b: BinaryCfgBlock | null): number | undefined => {
+    if (!b?.address) return undefined;
+    return loopBoundMap.get(normalizeHexAddress(b.address).toLowerCase());
+  };
 
   const layout = useMemo(() => {
     if (!cfg) return { nodes: [], edges: [] };
@@ -350,11 +470,14 @@ export function BinaryCfg({
           ...node.data,
           selected: node.id === selectedId,
           onPath: pathSet.has(node.id),
+          loopBound: boundForBlock(node.data.block),
           onSelect: () => setSelectedId(node.id),
         },
       })),
-    [layout.nodes, pathSet, selectedId],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [layout.nodes, pathSet, selectedId, loopBoundMap],
   );
+
   const edges = useMemo(() => {
     if (!highlightPath?.length) return layout.edges;
     const steps = new Map<string, Set<string>>();
@@ -364,90 +487,148 @@ export function BinaryCfg({
       targets.add(highlightPath[index]);
       steps.set(source, targets);
     }
-    return layout.edges.map((edge) => steps.get(edge.source)?.has(edge.target)
-      ? {
-          ...edge,
-          animated: false,
-          style: { ...edge.style, stroke: "#f3ca85", strokeWidth: 2 },
-          markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: "#f3ca85" },
-        }
-      : edge);
+    return layout.edges.map((edge) =>
+      steps.get(edge.source)?.has(edge.target)
+        ? {
+            ...edge,
+            animated: false,
+            style: { ...edge.style, stroke: "#f3ca85", strokeWidth: 2.2 },
+            markerEnd: {
+              type: MarkerType.ArrowClosed,
+              width: 14,
+              height: 14,
+              color: "#f3ca85",
+            },
+          }
+        : edge,
+    );
   }, [highlightPath, layout.edges]);
 
   const selectedBlock = cfg?.blocks.find((block) => block.id === selectedId) ?? null;
   const activeView = view === "mmd" && !cfg?.cfg_mermaid ? "graph" : view;
   const highlightedCount = nodes.filter((node) => node.data.onPath).length;
-  const instructionCount = cfg?.blocks.reduce((sum, block) => sum + (block.instructions?.length ?? 0), 0) ?? 0;
-
-  if (loading) {
-    return (
-      <div className="bin-cfg bin-cfg-empty">
-        <p role="status">Loading control flow for {selector || "the entry point"}...</p>
-      </div>
-    );
-  }
-  if (error) {
-    return (
-      <div className="bin-cfg bin-cfg-empty">
-        <p className="bin-cfg-error" role="alert">{error}</p>
-        <button className="wb-button" onClick={onReload}>
-          Try again
-        </button>
-      </div>
-    );
-  }
-  if (!cfg) {
-    return (
-      <div className="bin-cfg bin-cfg-empty">
-        <p>Use Find function to select a function from the recovered index.</p>
-      </div>
-    );
-  }
+  const instructionCount =
+    cfg?.blocks.reduce((sum, block) => sum + (block.instructions?.length ?? 0), 0) ?? 0;
 
   return (
     <div className="bin-cfg">
       <div className="cfg-toolbar">
         <div className="cfg-toolbar-title">
-          <h3>{cfg.name || cfg.selector}</h3>
-          <div className="mono faint">
-            {cfg.address || "-"} | {cfg.blocks.length} blocks | {cfg.edges.length} edges |{" "}
-            {instructionCount > 0 ? `${instructionCount} instructions` : "Instruction details unavailable"}
-          </div>
+          {functionRows && functionRows.length > 0 && onSelectFunction ? (
+            <label className="cfg-fn-picker">
+              <span>{m.elf.cfgFunctionPickerLabel}:</span>
+              <select
+                className="mono"
+                value={
+                  functionRows.find(
+                    (r) =>
+                      r.address === cfg?.address ||
+                      r.name === cfg?.name ||
+                      r.address === selector ||
+                      r.name === selector,
+                  )?.address ||
+                  functionRows.find((r) => r.name === selector)?.name ||
+                  ""
+                }
+                onChange={(e) => {
+                  if (e.target.value) onSelectFunction(e.target.value);
+                }}
+              >
+                {!cfg && <option value="">--</option>}
+                {functionRows.map((row, idx) => {
+                  const val = row.address || row.name || row.id || "";
+                  return (
+                    <option key={`${val}-${idx}`} value={val}>
+                      {row.name || row.address || "fn"} {row.address ? `(${row.address})` : ""}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+          ) : (
+            <h3>{cfg?.name || selector}</h3>
+          )}
+          {cfg && (
+            <div className="mono faint" style={{ marginTop: 4 }}>
+              {cfg.name} @ {cfg.address || "-"} | {cfg.blocks.length} blocks |{" "}
+              {cfg.edges.length} edges | {instructionCount} insns
+            </div>
+          )}
         </div>
+
         <div className="cfg-toolbar-actions">
           <div className="cfg-tabs">
             {(
               [
-                ["graph", "Graph"],
-                ["text", "Text"],
-                ["mmd", "Mermaid"],
+                ["graph", m.elf.cfgViewGraph],
+                ["text", m.elf.cfgViewAsmText],
+                ["mmd", m.elf.cfgViewMermaid],
               ] as const
-            ).filter(([value]) => value !== "mmd" || cfg.cfg_mermaid).map(([value, label]) => (
-              <button
-                key={value}
-                className={`btn small ${activeView === value ? "accent" : ""}`}
-                aria-pressed={activeView === value}
-                onClick={() => setView(value)}
-              >
-                {label}
-              </button>
-            ))}
+            )
+              .filter(([val]) => val !== "mmd" || Boolean(cfg?.cfg_mermaid))
+              .map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  className={`wb-button tm-mini-btn ${activeView === val ? "wb-primary" : ""}`}
+                  aria-pressed={activeView === val}
+                  onClick={() => setView(val)}
+                >
+                  {label}
+                </button>
+              ))}
           </div>
-          <button className="btn small" onClick={onReload}>
-            Reload function
+
+          <button type="button" className="wb-button tm-mini-btn" onClick={onReload}>
+            <RefreshCw size={13} /> {m.elf.cfgReloadBtn}
           </button>
-          <span className="faint mono">
-            {cfg.json_path.split(/[\\/]/).pop() ?? "cfg.json"}
-          </span>
+
+          {hasProgramGraph && onOpenProgramGraph && (
+            <button type="button" className="wb-button tm-mini-btn" onClick={onOpenProgramGraph}>
+              <Eye size={13} /> {m.elf.cfgProgramGraphBtn}
+            </button>
+          )}
         </div>
       </div>
 
-      {activeView === "graph" ? (
+      {loading ? (
+        <div className="bin-cfg-empty">
+          <RefreshCw size={20} className="spin" />
+          <p role="status">
+            {s.elfSub.cfgLoadingPrompt} <strong className="mono">{selector}</strong>
+          </p>
+        </div>
+      ) : error ? (
+        <div className="bin-cfg-empty">
+          <p className="wb-error-text" role="alert">
+            {error}
+          </p>
+          <button type="button" className="wb-button" onClick={onReload}>
+            {s.elfSub.cfgTryAgain}
+          </button>
+        </div>
+      ) : !cfg ? (
+        <div className="bin-cfg-empty">
+          <p>{s.elfSub.cfgEmptyPrompt}</p>
+        </div>
+      ) : activeView === "graph" ? (
         <div className="cfg-evidence-grid">
           <div className="cfg-graph">
             {pathSet.size > 0 && (
               <div className="cfg-path-badge">
-                Longest path / {highlightedCount} of {pathSet.size} blocks shown
+                <span>
+                  {m.elf.cfgLongestPathBadge} ({highlightedCount}/{pathSet.size})
+                </span>
+                {onClearHighlightPath && (
+                  <button
+                    type="button"
+                    className="wb-button wb-icon"
+                    title={s.elfSub.cfgClearPathBtn}
+                    onClick={onClearHighlightPath}
+                  >
+                    <X size={13} />
+                  </button>
+                )}
               </div>
             )}
             <ReactFlow
@@ -467,7 +648,13 @@ export function BinaryCfg({
             </ReactFlow>
           </div>
           {selectedBlock && (
-            <BlockInstructions block={selectedBlock} onSetLoopBound={onSetLoopBound} />
+            <BlockInstructions
+              block={selectedBlock}
+              existingBound={boundForBlock(selectedBlock)}
+              onSetLoopBound={onSetLoopBound}
+              onJumpToCallee={onSelectFunction}
+              onTriggerRerun={onTriggerRerun}
+            />
           )}
         </div>
       ) : activeView === "text" ? (
@@ -478,9 +665,9 @@ export function BinaryCfg({
         </div>
       )}
 
-      {cfg.caveats.length > 0 && (
+      {cfg && cfg.caveats.length > 0 && (
         <details className="wb-panel wb-disclosure cfg-caveats">
-          <summary>Timing assumptions</summary>
+          <summary>{m.elf.caveatsDisclosureTitle}</summary>
           <ul>
             {cfg.caveats.map((caveat) => (
               <li key={caveat}>{caveat}</li>

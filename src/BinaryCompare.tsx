@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
+import { Play } from "lucide-react";
 
 import { analyzeElf, writeTextFile } from "./api";
+import { useI18n } from "./i18n/context";
 import type { BinaryProfile, ElfWorkflow } from "./types";
 
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -105,19 +107,6 @@ function summarize(label: string, path: string, payload: ElfWorkflow): ProfileSu
   };
 }
 
-function profileName(profiles: BinaryProfile[], path: string): string {
-  return profiles.find((profile) => profile.path === path)?.name ?? "no profile";
-}
-
-function StatusCell({ value }: { value: RootWcet | undefined }) {
-  if (!value) return <td align="right">-</td>;
-  return (
-    <td align="right" className={`wcet-status ${value.status}`}>
-      {value.status}
-    </td>
-  );
-}
-
 export function BinaryCompare({
   elfPath,
   profiles,
@@ -131,6 +120,7 @@ export function BinaryCompare({
   freq: string;
   defaultProfile: string;
 }) {
+  const { m, s } = useI18n();
   const fallbackA = defaultProfile || profiles[0]?.path || "";
   const [profileA, setProfileA] = useState(fallbackA);
   const [profileB, setProfileB] = useState(
@@ -154,25 +144,37 @@ export function BinaryCompare({
     }
   }, [defaultProfile, profiles, profileA, profileB]);
 
-  const options = (profile: string) => ({
-    cpu: cpu || undefined,
-    freq: freq || undefined,
-    board_profile: profile || undefined,
-  });
+  const profileName = (path: string): string => {
+    if (!path) return s.elfSub.compareNoProfile;
+    return (
+      profiles.find((profile) => profile.path === path)?.name ??
+      path.split(/[\\/]/).pop() ??
+      "profile"
+    );
+  };
+
+  const optionsFor = (profilePath: string) => {
+    const matched = profiles.find((p) => p.path === profilePath);
+    return {
+      cpu: matched?.cpu || cpu || undefined,
+      freq: freq || undefined,
+      board_profile: profilePath || undefined,
+    };
+  };
 
   const runComparison = async () => {
-    if (!elfPath || !profileA || !profileB || profileA === profileB) return;
+    if (!elfPath || profileA === profileB) return;
     setRunning(true);
     setError("");
     setSummaryA(null);
     setSummaryB(null);
     try {
       const [a, b] = await Promise.all([
-        analyzeElf(elfPath, options(profileA)),
-        analyzeElf(elfPath, options(profileB)),
+        analyzeElf(elfPath, optionsFor(profileA)),
+        analyzeElf(elfPath, optionsFor(profileB)),
       ]);
-      setSummaryA(summarize(profileName(profiles, profileA), profileA, a));
-      setSummaryB(summarize(profileName(profiles, profileB), profileB, b));
+      setSummaryA(summarize(profileName(profileA), profileA, a));
+      setSummaryB(summarize(profileName(profileB), profileB, b));
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -185,45 +187,41 @@ export function BinaryCompare({
     ...(summaryB?.wcet?.roots ?? {}),
   }).sort();
 
-  const counterRows: Array<[string, (s: ProfileSummary) => string]> = [
-    ["model", (s) => `${s.model || "-"}${s.determinism ? ` (${s.determinism})` : ""}`],
-    ["functions / blocks", (s) => `${s.functions} / ${s.blocks}`],
+  const counterRows: Array<[string, (sum: ProfileSummary) => string]> = [
+    ["CPU model", (sum) => sum.model || "-"],
+    ["Functions / Blocks", (sum) => `${sum.functions} / ${sum.blocks}`],
     [
-      "wcet analyzed / partial / unbounded",
-      (s) =>
-        s.wcet
-          ? `${s.wcet.analyzed} / ${s.wcet.partial} / ${s.wcet.unbounded}`
+      "WCET (bounded / loop-capped / unbounded)",
+      (sum) =>
+        sum.wcet
+          ? `${sum.wcet.analyzed} / ${sum.wcet.partial} / ${sum.wcet.unbounded}`
           : "-",
     ],
     [
-      "icache blocks / fallback",
-      (s) => (s.icache ? `${s.icache.blocks} / ${s.icache.fallback}` : "-"),
+      "I-Cache (blocks / fallback)",
+      (sum) => (sum.icache ? `${sum.icache.blocks} / ${sum.icache.fallback}` : "-"),
     ],
     [
-      "dcache accesses / resolved / lines",
-      (s) =>
-        s.dcache ? `${s.dcache.accesses} / ${s.dcache.resolved} / ${s.dcache.lines}` : "-",
+      "D-Cache (accesses / resolved / lines)",
+      (sum) =>
+        sum.dcache ? `${sum.dcache.accesses} / ${sum.dcache.resolved} / ${sum.dcache.lines}` : "-",
     ],
     [
-      "data-memory accesses / mapped / wait",
-      (s) => (s.memory ? `${s.memory.accesses} / ${s.memory.mapped} / ${s.memory.wait}` : "-"),
+      "Memory (accesses / mapped / wait cy)",
+      (sum) => (sum.memory ? `${sum.memory.accesses} / ${sum.memory.mapped} / ${sum.memory.wait}` : "-"),
     ],
     [
-      "branch branches / fallback / penalty",
-      (s) =>
-        s.branch
-          ? `${s.branch.analyzed} / ${s.branch.fallback} / ${s.branch.penalty} cy`
+      "Branches (analyzed / fallback / penalty)",
+      (sum) =>
+        sum.branch
+          ? `${sum.branch.analyzed} / ${sum.branch.fallback} / ${sum.branch.penalty} cy`
           : "-",
     ],
   ];
 
   const wcetRows = () => {
     if (!summaryA || !summaryB) return [];
-    const keys = Object.keys({
-      ...(summaryA.wcet?.roots ?? {}),
-      ...(summaryB.wcet?.roots ?? {}),
-    }).sort();
-    return keys.map((root) => {
+    return roots.map((root) => {
       const a = summaryA.wcet?.roots[root];
       const b = summaryB.wcet?.roots[root];
       const delta =
@@ -253,226 +251,190 @@ export function BinaryCompare({
       });
       if (!target) return;
       const rows = wcetRows();
-      let contents: string;
-      if (format === "md") {
-        const lines = [
-          `# Binary profile comparison - ${base}`,
-          "",
-          `- ELF: ${elfPath}`,
-          `- CPU: ${cpu || "auto"} | frequency: ${freq || "profile default"}`,
-          `- profile A: ${profileName(profiles, profileA)} (${profileA})`,
-          `- profile B: ${profileName(profiles, profileB)} (${profileB})`,
-          "",
-          "## Metrics",
-          "",
-          "| metric | A | B |",
-          "| --- | --- | --- |",
-          ...counterRows.map(
-            ([label, value]) => `| ${label} | ${value(summaryA)} | ${value(summaryB)} |`,
-          ),
-          "",
-          "## WCET roots",
-          "",
-          "| root | A status | A cycles | B status | B cycles | Delta cycles (B-A) |",
-          "| --- | --- | ---: | --- | ---: | ---: |",
-          ...rows.map(
-            (row) =>
-              `| ${row.root} | ${row.a?.status ?? "-"} | ${show(row.a?.cycles ?? null)} | ${row.b?.status ?? "-"} | ${show(row.b?.cycles ?? null)} | ${row.delta === null ? "-" : `${row.delta > 0 ? "+" : ""}${row.delta.toFixed(1)}`} |`,
-          ),
-          "",
-          "## Note",
-          "",
-          "Static estimates only - WCET is a CFG longest-path bound under the profile's",
-          "loop bounds, not a hardware proof. CPU/frequency come from run control.",
-          "",
-        ];
-        contents = lines.join("\n");
-      } else {
-        contents = JSON.stringify(
-          {
-            elf: elfPath,
-            cpu,
-            frequency: freq,
-            profileA: { name: profileName(profiles, profileA), path: profileA },
-            profileB: { name: profileName(profiles, profileB), path: profileB },
-            metrics: counterRows.map(([label, value]) => ({
-              metric: label,
-              a: value(summaryA),
-              b: value(summaryB),
-            })),
-            wcet: rows.map((row) => ({
-              root: row.root,
-              a: row.a ?? null,
-              b: row.b ?? null,
-              delta_cycles: row.delta,
-            })),
-            timing_model: {
-              a: summaryA.model,
-              b: summaryB.model,
-            },
-          },
-          null,
-          2,
-        );
-      }
+      const contents =
+        format === "md"
+          ? [
+              `# Binary profile comparison - ${base}`,
+              "",
+              `- ELF: ${elfPath}`,
+              `- profile A: ${profileName(profileA)} (${profileA || "none"})`,
+              `- profile B: ${profileName(profileB)} (${profileB || "none"})`,
+              "",
+              "## Metrics",
+              "",
+              "| metric | A | B |",
+              "| --- | --- | --- |",
+              ...counterRows.map(
+                ([label, value]) => `| ${label} | ${value(summaryA)} | ${value(summaryB)} |`,
+              ),
+              "",
+              "## WCET roots",
+              "",
+              "| root | A status | A cycles | B status | B cycles | Delta cycles (B-A) |",
+              "| --- | --- | ---: | --- | ---: | ---: |",
+              ...rows.map(
+                (row) =>
+                  `| ${row.root} | ${row.a?.status ?? "-"} | ${show(row.a?.cycles ?? null)} | ${row.b?.status ?? "-"} | ${show(row.b?.cycles ?? null)} | ${row.delta === null ? "-" : `${row.delta > 0 ? "+" : ""}${row.delta.toFixed(1)}`} |`,
+              ),
+              "",
+            ].join("\n")
+          : JSON.stringify(
+              {
+                elf: elfPath,
+                profileA: { name: profileName(profileA), path: profileA },
+                profileB: { name: profileName(profileB), path: profileB },
+                wcet: rows,
+              },
+              null,
+              2,
+            );
       await writeTextFile(target, contents);
-      setExportNote(`saved ${target}`);
+      setExportNote(target);
     } catch (reason) {
       setExportNote(String(reason));
     }
   };
 
   return (
-    <section className="bin-compare">
-      <div className="analysis-toolbar">
+    <section className="wb-panel">
+      <div className="wb-panel-heading">
         <div>
-          <div className="sem-eyebrow">PROFILE A/B COMPARISON</div>
-          <h3 className="analysis-title">Same image, two board profiles</h3>
-          <div className="faint">
-            Runs the ELF twice with the current CPU/frequency and the selected profiles,
-            then compares WCET roots and static-analysis counters.
-          </div>
+          <h2>{s.elfSub.compareHeading}</h2>
+          <p className="wb-muted">{s.elfSub.compareDesc}</p>
         </div>
-        <div className="action-row">
+        <div className="wb-actions">
           <button
-            className="btn small accent"
-            disabled={running || !profileA || !profileB || profileA === profileB}
+            type="button"
+            className="wb-button wb-primary"
+            disabled={running || profileA === profileB}
             onClick={() => void runComparison()}
           >
-            {running ? "COMPARING..." : "RUN COMPARISON"}
+            <Play size={14} /> {running ? s.elfSub.compareRunningBtn : s.elfSub.compareRunBtn}
           </button>
-          <button
-            className="btn small"
-            disabled={!summaryA || !summaryB}
-            onClick={() => void exportComparison("md")}
-          >
-            EXPORT MD
-          </button>
-          <button
-            className="btn small"
-            disabled={!summaryA || !summaryB}
-            onClick={() => void exportComparison("json")}
-          >
-            EXPORT JSON
-          </button>
+          {summaryA && summaryB && (
+            <>
+              <button type="button" className="wb-button" onClick={() => void exportComparison("md")}>
+                {m.common.exportMd}
+              </button>
+              <button type="button" className="wb-button" onClick={() => void exportComparison("json")}>
+                {m.common.exportJson}
+              </button>
+            </>
+          )}
         </div>
       </div>
-      {exportNote && <div className="faint analysis-note">{exportNote}</div>}
 
-      <div className="bin-compare-pickers">
+      {exportNote && <p className="wb-muted">{exportNote}</p>}
+
+      <fieldset className="wb-fields wb-fields-two" disabled={running}>
         <label>
-          <span>PROFILE A</span>
-          <select value={profileA} onChange={(event) => setProfileA(event.target.value)}>
-            <option value="">no board profile</option>
-            {profiles.map((profile) => (
-              <option key={profile.path} value={profile.path}>
-                {profile.name}
+          <span>{s.elfSub.compareProfileA}</span>
+          <select value={profileA} onChange={(e) => setProfileA(e.target.value)}>
+            <option value="">{s.elfSub.compareNoProfile}</option>
+            {defaultProfile && !profiles.some((p) => p.path === defaultProfile) && (
+              <option value={defaultProfile}>{defaultProfile.split(/[\\/]/).pop()}</option>
+            )}
+            {profiles.map((prof) => (
+              <option key={prof.path} value={prof.path}>
+                {prof.name} {prof.cpu ? `(${prof.cpu})` : ""}
               </option>
             ))}
           </select>
         </label>
         <label>
-          <span>PROFILE B</span>
-          <select value={profileB} onChange={(event) => setProfileB(event.target.value)}>
-            {profiles.map((profile) => (
-              <option key={profile.path} value={profile.path}>
-                {profile.name}
+          <span>{s.elfSub.compareProfileB}</span>
+          <select value={profileB} onChange={(e) => setProfileB(e.target.value)}>
+            <option value="">{s.elfSub.compareNoProfile}</option>
+            {defaultProfile && !profiles.some((p) => p.path === defaultProfile) && (
+              <option value={defaultProfile}>{defaultProfile.split(/[\\/]/).pop()}</option>
+            )}
+            {profiles.map((prof) => (
+              <option key={prof.path} value={prof.path}>
+                {prof.name} {prof.cpu ? `(${prof.cpu})` : ""}
               </option>
             ))}
           </select>
         </label>
-        {profileA === profileB && (
-          <span className="faint">pick two different profiles</span>
-        )}
-      </div>
+      </fieldset>
 
-      {error && <div className="bin-cfg-error">{error}</div>}
+      {error && <p className="wb-error-text">{error}</p>}
 
       {summaryA && summaryB && (
         <>
-          <table className="bin-table bin-compare-table">
-            <thead>
-              <tr>
-                <th align="left">metric</th>
-                <th align="left">A | {summaryA.label}</th>
-                <th align="left">B | {summaryB.label}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {counterRows.map(([label, value]) => (
-                <tr key={label}>
-                  <td>{label}</td>
-                  <td className="mono">{value(summaryA)}</td>
-                  <td className="mono">{value(summaryB)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          <table className="bin-table bin-compare-table">
-            <thead>
-              <tr>
-                <th align="left">wcet root</th>
-                <th align="right">A status</th>
-                <th align="right">A cycles</th>
-                <th align="right">B status</th>
-                <th align="right">B cycles</th>
-                <th align="right">Delta cycles (B-A)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {roots.map((root) => {
-                const a = summaryA.wcet?.roots[root];
-                const b = summaryB.wcet?.roots[root];
-                const delta =
-                  a?.cycles !== null &&
-                  a?.cycles !== undefined &&
-                  b?.cycles !== null &&
-                  b?.cycles !== undefined
-                    ? b.cycles - a.cycles
-                    : null;
-                return (
-                  <tr key={root}>
-                    <td className="bin-name">{root}</td>
-                    <StatusCell value={a} />
-                    <td align="right">{show(a?.cycles ?? null)}</td>
-                    <StatusCell value={b} />
-                    <td align="right">{show(b?.cycles ?? null)}</td>
-                    <td
-                      align="right"
-                      className={
-                        delta === null ? "faint" : delta > 0 ? "bin-delta-bad" : delta < 0 ? "bin-delta-good" : ""
-                      }
-                    >
-                      {delta === null
-                        ? "-"
-                        : `${delta > 0 ? "+" : ""}${delta.toFixed(1)}`}
-                    </td>
-                  </tr>
-                );
-              })}
-              {roots.length === 0 && (
+          <div className="wb-table-scroll" style={{ marginTop: 14 }}>
+            <table className="wb-table">
+              <thead>
                 <tr>
-                  <td colSpan={6} className="faint">
-                    Neither profile produced WCET roots; select WCET board profiles.
-                  </td>
+                  <th>Metric</th>
+                  <th>A | {summaryA.label}</th>
+                  <th>B | {summaryB.label}</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {counterRows.map(([label, value]) => (
+                  <tr key={label}>
+                    <td>{label}</td>
+                    <td className="mono">{value(summaryA)}</td>
+                    <td className="mono">{value(summaryB)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="wb-table-scroll" style={{ marginTop: 14 }}>
+            <table className="wb-table">
+              <thead>
+                <tr>
+                  <th>{m.elf.entryCol}</th>
+                  <th>A {m.elf.statusCol}</th>
+                  <th>A (cy)</th>
+                  <th>B {m.elf.statusCol}</th>
+                  <th>B (cy)</th>
+                  <th>Delta (B - A)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {roots.map((root) => {
+                  const a = summaryA.wcet?.roots[root];
+                  const b = summaryB.wcet?.roots[root];
+                  const delta =
+                    a?.cycles !== null &&
+                    a?.cycles !== undefined &&
+                    b?.cycles !== null &&
+                    b?.cycles !== undefined
+                      ? b.cycles - a.cycles
+                      : null;
+                  return (
+                    <tr key={root}>
+                      <th scope="row" className="mono">
+                        {root}
+                      </th>
+                      <td>{a?.status ?? "-"}</td>
+                      <td className="mono">{show(a?.cycles ?? null)}</td>
+                      <td>{b?.status ?? "-"}</td>
+                      <td className="mono">{show(b?.cycles ?? null)}</td>
+                      <td
+                        className={`mono ${
+                          delta === null
+                            ? ""
+                            : delta > 0
+                              ? "wb-error-text"
+                              : delta < 0
+                                ? "bin-delta-good"
+                                : ""
+                        }`}
+                      >
+                        {delta === null ? "-" : `${delta > 0 ? "+" : ""}${delta.toFixed(1)} cy`}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
-
-      {!summaryA && !summaryB && !running && (
-        <div className="faint">
-          Choose two board profiles (e.g. icache vs dcache/WCET) and run the comparison.
-        </div>
-      )}
-      <div className="faint" style={{ marginTop: 8 }}>
-        Static estimates only - WCET is a CFG longest-path bound under the profile's loop
-        bounds, not a hardware proof. CPU/frequency come from RUN CONTROL; use a matching
-        CPU when profiles target different cores.
-      </div>
     </section>
   );
 }

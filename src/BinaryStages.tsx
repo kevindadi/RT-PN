@@ -1,50 +1,51 @@
 import { useMemo, useState } from "react";
+import { AlertTriangle, ArrowRight, Cpu, GitBranch, Play } from "lucide-react";
 
+import { recommendedPresetsForArch, type QuickPresetId } from "./binary/hardwareProfile";
+import { CodeStage } from "./CodeStage";
+import { useI18n } from "./i18n/context";
+import { TermHelp } from "./i18n/TermHelp";
+import { Mermaid } from "./Mermaid";
 import type { BinaryFunctionRow, ElfWorkflow } from "./types";
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 const numeric = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
+const record = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+
 const formatCycles = (row: BinaryFunctionRow): string => {
   if (row.cycles_max === null && row.cycles_min === null) return "-";
   const min = row.cycles_min === null ? "-" : row.cycles_min.toFixed(1);
   const max = row.cycles_max === null ? "-" : row.cycles_max.toFixed(1);
-  return `${min}-${max} cy`;
+  return min === max ? `${max} cy` : `${min}..${max} cy`;
 };
 
-const ARCH_PRESETS: Record<string, { label: string; cpu: string; freq: string }> = {
-  thumb: { label: "Arm Cortex-M", cpu: "cortex-m4", freq: "168MHz" },
-  aarch64: { label: "Arm AArch64", cpu: "aarch64", freq: "1GHz" },
-  riscv: { label: "RISC-V", cpu: "riscv32", freq: "100MHz" },
-  riscv32: { label: "RISC-V 32", cpu: "riscv32", freq: "100MHz" },
-  "x86-64": { label: "x86-64", cpu: "x86-64", freq: "3GHz" },
-  x86_64: { label: "x86-64", cpu: "x86-64", freq: "3GHz" },
-};
-
-function presetForArch(arch: string): { label: string; cpu: string; freq: string } | null {
-  const normalized = arch.toLowerCase();
-  const direct = ARCH_PRESETS[normalized];
-  if (direct) return direct;
-  const match = Object.entries(ARCH_PRESETS).find(([key]) => normalized.includes(key));
-  return match ? match[1] : null;
-}
-
-function friendlyCaveat(caveat: string): string {
-  if (caveat.includes("No instruction timing model is available")) {
-    return "No instruction timing model was resolved. Configure a compatible CPU to add timing estimates.";
-  }
-  return caveat;
-}
+const ELF_MERMAID_LIMIT = 400_000;
+const ELF_TEXT_LIMIT = 1_500_000;
 
 export function BinaryOverview({
   binary,
-  onApplyPreset,
+  busy,
+  onQuickPresetRun,
+  onOpenHardwareSetup,
+  onOpenFunctions,
+  onOpenTimingResults,
   onSelectFunction,
+  onSelectSelector,
 }: {
   binary: ElfWorkflow;
-  onApplyPreset: (cpu: string, freq: string) => void;
+  busy?: boolean;
+  onQuickPresetRun: (presetId: QuickPresetId) => void;
+  onOpenHardwareSetup: () => void;
+  onOpenFunctions: () => void;
+  onOpenTimingResults: () => void;
   onSelectFunction: (row: BinaryFunctionRow) => void;
+  onSelectSelector?: (selector: string) => void;
 }) {
+  const { m, s } = useI18n();
   const timing = binary.timing as Record<string, unknown>;
   const image = binary.image;
   const models = Array.isArray(timing.models)
@@ -61,154 +62,363 @@ export function BinaryOverview({
             (right.cycles_max ?? -1) - (left.cycles_max ?? -1) ||
             (right.size ?? 0) - (left.size ?? 0),
         )
-        .slice(0, 12),
+        .slice(0, 10),
     [binary.function_rows],
   );
+
   const model = models[0] ?? {};
   const firstDomain = domains[0] ?? {};
   const arch = text(image.arch);
-  const preset = presetForArch(arch);
+  const activeCpu = text(model.id);
+  const hz = numeric(firstDomain.hz);
+  const profileRec = record(binary.analysis?.profile) ?? {};
+  const profileId = text(profileRec.board_profile_id);
+  const presets = recommendedPresetsForArch(arch);
+  const oc = m.elf.overviewCards;
 
   return (
-    <div className="bin-overview">
+    <div className="wb-document">
+      {/* Inline Quick Target Hardware Banner whenever no CPU timing model is active */}
+      {!activeCpu && (
+        <section className="wb-notice wb-notice-warning">
+          <Cpu size={22} aria-hidden="true" />
+          <div>
+            <h2>{m.elf.quickSetupTitle}</h2>
+            <p>{m.elf.quickSetupDesc}</p>
+          </div>
+          <div className="wb-actions">
+            {presets[0] && (
+              <button
+                type="button"
+                className="wb-button wb-primary"
+                disabled={busy}
+                onClick={() => onQuickPresetRun(presets[0])}
+              >
+                <Play size={14} /> {m.elf.presetCards[presets[0]].title}
+              </button>
+            )}
+            <button
+              type="button"
+              className="wb-button"
+              disabled={busy}
+              onClick={onOpenHardwareSetup}
+            >
+              {m.elf.customizeHardwareBtn}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {image.has_debug_info !== true && (
+        <section className="wb-inline-hint">
+          <AlertTriangle size={15} />
+          <span>{oc.noDebugWarn}</span>
+        </section>
+      )}
+
       <div className="bin-cards">
-        <section className="bin-card">
-          <div className="sem-eyebrow">IMAGE</div>
+        <section className="wb-panel bin-overview-card">
+          <div className="sem-eyebrow">{oc.imageEyebrow}</div>
           <h3 className="bin-card-title">{binary.elf_path.split(/[\\/]/).pop() ?? "ELF"}</h3>
           <div className="bin-facts">
-            {[
-              ["arch", text(image.arch) || "-"],
-              ["entry", text(image.entry) || "-"],
-              ["type", text(image.elf_type) || "-"],
-              ["symbols", image.has_symbols === true ? "yes" : "no"],
-              ["debug info", image.has_debug_info === true ? "yes" : "no"],
-              ["size", `${(binary.file_size / 1024).toFixed(1)} KB`],
-            ].map(([label, value]) => (
-              <div key={label}>
-                <span>{label}</span>
-                <b>{String(value)}</b>
-              </div>
-            ))}
+            <div>
+              <span>{oc.arch}</span>
+              <b className="mono">{arch || "-"}</b>
+            </div>
+            <div>
+              <span>{oc.entry}</span>
+              <b className="mono">{text(image.entry) || "-"}</b>
+            </div>
+            <div>
+              <span>{oc.elfType}</span>
+              <b>{text(image.elf_type) || "-"}</b>
+            </div>
+            <div>
+              <span>{oc.symbols}</span>
+              <b>{image.has_symbols === true ? oc.yes : oc.no}</b>
+            </div>
+            <div>
+              <span>{oc.debugInfo}</span>
+              <b>{image.has_debug_info === true ? oc.yes : oc.no}</b>
+            </div>
+            <div>
+              <span>{oc.fileSize}</span>
+              <b className="mono">{(binary.file_size / 1024).toFixed(1)} KB</b>
+            </div>
           </div>
         </section>
 
-        <section className="bin-card">
-          <div className="sem-eyebrow">TIMING MODEL</div>
-          <h3 className="bin-card-title">
-            {text(model.id) || "no instruction model"}
-          </h3>
+        <section className="wb-panel bin-overview-card">
+          <div className="sem-eyebrow">
+            {oc.timingEyebrow} <TermHelp term="board_profile" />
+          </div>
+          <h3 className="bin-card-title">{activeCpu || oc.noTimingModelTitle}</h3>
           <div className="bin-facts">
-            {[
-              ["core", text(model.core) || "-"],
-              ["determinism", text(model.determinism) || "-"],
-              ["table", text(model.table_version) || "-"],
-              [
-                "frequency",
-                numeric(firstDomain.hz) !== null
-                  ? `${(numeric(firstDomain.hz)! / 1_000_000).toFixed(1)} MHz`
-                  : "-",
-              ],
-              ["domains", String(domains.length)],
-            ].map(([label, value]) => (
-              <div key={label}>
-                <span>{label}</span>
-                <b>{String(value)}</b>
+            <div>
+              <span>{oc.core}</span>
+              <b className="mono">{text(model.core) || activeCpu || "-"}</b>
+            </div>
+            <div>
+              <span>{oc.frequency}</span>
+              <b className="mono">
+                {hz !== null ? `${(hz / 1_000_000).toFixed(1)} MHz` : "-"}
+              </b>
+            </div>
+            <div>
+              <span>{oc.boardProfile}</span>
+              <b className="mono">{profileId || oc.builtinTableOnly}</b>
+            </div>
+            {hz !== null && (
+              <div>
+                <span>1 ms =</span>
+                <b className="mono">{Math.round(hz / 1000).toLocaleString("en-US")} cy</b>
               </div>
-            ))}
+            )}
           </div>
+          {!activeCpu && (
+            <div style={{ marginTop: 10 }}>
+              <button type="button" className="wb-button" onClick={onOpenHardwareSetup}>
+                {oc.noTimingModelAction} <ArrowRight size={14} />
+              </button>
+            </div>
+          )}
         </section>
 
-        <section className="bin-card">
-          <div className="sem-eyebrow">PROGRAM CFG | SCHEMA {binary.schema || "-"}</div>
+        <section className="wb-panel bin-overview-card">
+          <div className="sem-eyebrow">{oc.structureEyebrow}</div>
           <div className="bin-stat-grid">
-            <span>
+            <button type="button" className="bin-stat-tile" onClick={onOpenFunctions}>
               <b>{binary.functions}</b>
-              <small>functions</small>
-            </span>
-            <span>
+              <small>{oc.functionsCount}</small>
+            </button>
+            <div className="bin-stat-tile is-static">
               <b>{binary.blocks}</b>
-              <small>blocks</small>
-            </span>
-            <span>
+              <small>{oc.blocksCount}</small>
+            </div>
+            <div className="bin-stat-tile is-static">
               <b>{binary.calls}</b>
-              <small>calls</small>
-            </span>
-            <span>
+              <small>{oc.callsCount}</small>
+            </div>
+            <div className="bin-stat-tile is-static">
               <b>{binary.roots.length}</b>
-              <small>roots</small>
-            </span>
-            <span>
+              <small>{oc.rootsCount}</small>
+            </div>
+            <div className="bin-stat-tile is-static">
               <b>{binary.concurrency.length}</b>
-              <small>concurrency</small>
-            </span>
-            <span>
+              <small>{oc.concurrencyCount}</small>
+            </div>
+            <div className="bin-stat-tile is-static">
               <b>{binary.diagnostics}</b>
-              <small>diagnostics</small>
-            </span>
+              <small>{oc.diagnosticsCount}</small>
+            </div>
           </div>
         </section>
       </div>
 
-      {preset && (
-        <section className="bin-card bin-card-wide bin-arch-banner">
-          <div className="bin-arch-text">
-            <span className="sem-eyebrow">DETECTED ARCHITECTURE</span>
-            <b>
-              {arch || "unknown"} to preset {preset.label} | {preset.cpu} @ {preset.freq}
-            </b>
-            <span className="faint">Review this suggested CPU and frequency in Configuration before the next run.</span>
+      {/* Recovered Execution Roots Table (Previously hidden on Overview!) */}
+      {binary.roots.length > 0 && (
+        <section className="wb-panel">
+          <div className="wb-panel-heading">
+            <div>
+              <h2>
+                {oc.rootsPanelTitle} ({binary.roots.length}) <TermHelp term="execution_roots" />
+              </h2>
+              <p className="wb-muted">{oc.rootsPanelDesc}</p>
+            </div>
+            <button type="button" className="wb-button wb-primary" onClick={onOpenTimingResults}>
+              {oc.goToStep3Btn} <ArrowRight size={15} />
+            </button>
           </div>
-          <button className="btn small accent" onClick={() => onApplyPreset(preset.cpu, preset.freq)}>
-            Review preset
-          </button>
+          <div className="wb-table-scroll">
+            <table className="wb-table">
+              <thead>
+                <tr>
+                  <th>{s.elfSub.rootColName}</th>
+                  <th>{s.elfSub.rootColKind}</th>
+                  <th>{s.elfSub.rootColAddr}</th>
+                  <th>{s.elfSub.rootColConfidence}</th>
+                  <th>{s.elfSub.rootColAction}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {binary.roots.map((root, idx) => {
+                  const rName = text(root.name) || text(root.function) || `root_${idx}`;
+                  const rFn = text(root.function).replace(/^fn:/, "") || text(root.address) || rName;
+                  return (
+                    <tr key={`${rName}-${idx}`}>
+                      <th scope="row" className="mono">
+                        {rName}
+                      </th>
+                      <td>
+                        <span className="tm-mini-pill">{text(root.kind) || "root"}</span>
+                      </td>
+                      <td className="mono">{text(root.address) || rFn}</td>
+                      <td>{text(root.confidence) || "-"}</td>
+                      <td>
+                        {onSelectSelector && (
+                          <button
+                            type="button"
+                            className="wb-button wb-quiet tm-mini-btn"
+                            onClick={() => onSelectSelector(rFn)}
+                          >
+                            <GitBranch size={13} /> {oc.goToCfgBtn}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
 
-      {binary.caveats.length > 0 && (
-        <section className="bin-caveats">
-          <div className="sem-eyebrow">ANALYSIS CAVEATS</div>
-          <ul>
-            {binary.caveats.map((caveat) => (
-              <li key={caveat}>{friendlyCaveat(caveat)}</li>
-            ))}
-          </ul>
-        </section>
+      {/* Recovered Concurrency & RTOS Lock Call Sites */}
+      {binary.concurrency.length > 0 && (
+        <details className="wb-panel wb-disclosure">
+          <summary>
+            {oc.concurrencyPanelTitle} ({binary.concurrency.length})
+          </summary>
+          <div className="wb-table-scroll" style={{ marginTop: 10 }}>
+            <table className="wb-table">
+              <thead>
+                <tr>
+                  <th>{s.elfSub.concColKind}</th>
+                  <th>{s.elfSub.concColApi}</th>
+                  <th>{s.elfSub.concColSite}</th>
+                  <th>{s.elfSub.concColTarget}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {binary.concurrency.slice(0, 50).map((site, idx) => {
+                  const op = record(site.operation) ?? {};
+                  return (
+                    <tr key={idx}>
+                      <td>
+                        <span className="tm-mini-pill">
+                          {text(op.kind) || text(site.kind) || "concurrency"}
+                        </span>
+                      </td>
+                      <td className="mono">{text(site.api) || text(site.runtime) || "-"}</td>
+                      <td className="mono">{text(site.site) || text(site.function) || "-"}</td>
+                      <td className="mono">
+                        {text(op.entry) || text(op.resource) || text(site.target) || "-"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </details>
       )}
 
-      <section className="bin-card bin-card-wide">
-        <div className="sem-eyebrow">HOT FUNCTIONS | MAX BLOCK CYCLES (STATIC ESTIMATE)</div>
-        <table className="bin-table">
-          <thead>
-            <tr>
-              <th align="left">function</th>
-              <th align="left">address</th>
-              <th align="left">kind</th>
-              <th align="right">size</th>
-              <th align="right">blocks</th>
-              <th align="right">cycles</th>
-            </tr>
-          </thead>
-          <tbody>
-            {hot.map((row) => (
-              <tr key={row.id ?? row.address ?? row.name}>
-                <td className="bin-name">
-                  <button className="wb-button wb-quiet" onClick={() => onSelectFunction(row)}>
-                    {row.name || row.address || "Unnamed function"}
-                  </button>
-                </td>
-                <td className="mono">{row.address ?? "-"}</td>
-                <td>{row.kind ?? "-"}</td>
-                <td align="right">{row.size ?? "-"}</td>
-                <td align="right">{row.blocks}</td>
-                <td align="right">{formatCycles(row)}</td>
+      {/* Heaviest Single Basic Blocks (Explicitly Disambiguated from Whole-Function WCET) */}
+      <section className="wb-panel">
+        <div className="wb-panel-heading">
+          <div>
+            <h2>
+              {oc.hotBlocksTitle} <TermHelp term="max_block_cycles" />
+            </h2>
+            <p className="wb-muted">{oc.hotBlocksSubtitle}</p>
+          </div>
+        </div>
+        <div className="wb-table-scroll">
+          <table className="wb-table">
+            <thead>
+              <tr>
+                <th>{s.elfSub.fnColName}</th>
+                <th>{s.elfSub.fnColAddr}</th>
+                <th>{s.elfSub.fnColKind}</th>
+                <th>{s.elfSub.fnColSize}</th>
+                <th>{s.elfSub.fnColBlocks}</th>
+                <th>{m.elf.maxBlockCyclesCol}</th>
+                <th>{s.elfSub.fnColAction}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-        <div className="faint">
-          Cycle values are static estimates. Open a function to inspect its blocks and instructions.
+            </thead>
+            <tbody>
+              {hot.map((row) => (
+                <tr key={row.id ?? row.address ?? row.name}>
+                  <th scope="row">
+                    <button
+                      type="button"
+                      className="tm-link-btn mono"
+                      onClick={() => onSelectFunction(row)}
+                    >
+                      {row.name || row.address || "Unnamed"}
+                    </button>
+                  </th>
+                  <td className="mono">{row.address ?? "-"}</td>
+                  <td>{row.kind ?? "-"}</td>
+                  <td className="mono">{row.size ?? "-"}</td>
+                  <td className="mono">{row.blocks}</td>
+                  <td className="mono">{formatCycles(row)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="wb-button wb-quiet tm-mini-btn"
+                      onClick={() => onSelectFunction(row)}
+                    >
+                      <GitBranch size={13} /> {m.elf.functionsOpenCfgBtn}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </section>
+    </div>
+  );
+}
+
+export function BinaryElfLayout({ binary }: { binary: ElfWorkflow }) {
+  const { m } = useI18n();
+  const hasMermaid = Boolean(
+    binary.elf_mermaid && binary.elf_mermaid.length <= ELF_MERMAID_LIMIT,
+  );
+  const [tab, setTab] = useState<"diagram" | "text">(hasMermaid ? "diagram" : "text");
+
+  const truncatedText =
+    binary.elf_view.length > ELF_TEXT_LIMIT
+      ? `${binary.elf_view.slice(0, ELF_TEXT_LIMIT)}\n\nFull layout: ${binary.artifacts_dir}`
+      : binary.elf_view;
+
+  return (
+    <div className="wb-document">
+      <div className="wb-analysis-actions">
+        <nav className="wb-subnav wb-subnav-inline" aria-label="ELF layout views">
+          {hasMermaid && (
+            <button
+              type="button"
+              aria-current={tab === "diagram" ? "page" : undefined}
+              onClick={() => setTab("diagram")}
+            >
+              {m.elf.elfSectionRenderedTab}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-current={tab === "text" ? "page" : undefined}
+            onClick={() => setTab("text")}
+          >
+            {m.elf.elfSectionTextTab}
+          </button>
+        </nav>
+      </div>
+
+      {!hasMermaid && binary.elf_mermaid && (
+        <p className="wb-muted">{m.elf.elfSectionLargeHint}</p>
+      )}
+
+      {tab === "diagram" && hasMermaid ? (
+        <div className="wb-panel wb-inline-diagram">
+          <Mermaid chart={binary.elf_mermaid} />
+        </div>
+      ) : (
+        <CodeStage doc={truncatedText} stageKey="binary-elf" />
+      )}
     </div>
   );
 }
@@ -220,6 +430,7 @@ export function BinaryFunctions({
   binary: ElfWorkflow;
   onSelect: (row: BinaryFunctionRow) => void;
 }) {
+  const { m, s } = useI18n();
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("all");
   const kinds = useMemo(() => {
@@ -229,6 +440,7 @@ export function BinaryFunctions({
     }
     return ["all", ...[...values].sort()];
   }, [binary.function_rows]);
+
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return binary.function_rows.filter((row) => {
@@ -243,59 +455,85 @@ export function BinaryFunctions({
   }, [binary.function_rows, kind, query]);
 
   return (
-    <div className="bin-functions">
-      <div className="bin-toolbar">
+    <div className="wb-document">
+      <div className="tm-toolbar">
         <input
           type="search"
-          aria-label="Filter by function name or address"
-          placeholder="Filter by name or address..."
+          className="tm-search"
+          aria-label={m.elf.functionsSearchPlaceholder}
+          placeholder={m.elf.functionsSearchPlaceholder}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <select aria-label="Function kind" value={kind} onChange={(event) => setKind(event.target.value)}>
+        <select
+          aria-label={s.elfSub.fnColKind}
+          value={kind}
+          onChange={(event) => setKind(event.target.value)}
+        >
           {kinds.map((value) => (
             <option key={value} value={value}>
-              {value === "all" ? "All kinds" : value}
+              {value === "all" ? m.elf.functionsAllKinds : value}
             </option>
           ))}
         </select>
-        <span className="faint">
-          {rows.length} / {binary.function_rows.length} functions
+        <span className="wb-muted mono">
+          {rows.length} / {binary.function_rows.length}
         </span>
       </div>
-      <table className="bin-table bin-table-wide">
-        <thead>
-          <tr>
-            <th align="left">function</th>
-            <th align="left">address</th>
-            <th align="left">kind</th>
-            <th align="right">size</th>
-            <th align="right">blocks</th>
-            <th align="right">calls</th>
-            <th align="right">cycles</th>
-            <th align="right">inline</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.id ?? row.address ?? row.name}>
-              <td className="bin-name">
-                <button className="wb-button wb-quiet" onClick={() => onSelect(row)}>
-                  {row.name || row.address || "Unnamed function"}
-                </button>
-              </td>
-              <td className="mono">{row.address ?? "-"}</td>
-              <td>{row.kind ?? "-"}</td>
-              <td align="right">{row.size ?? "-"}</td>
-              <td align="right">{row.blocks}</td>
-              <td align="right">{row.calls}</td>
-              <td align="right">{formatCycles(row)}</td>
-              <td align="right">{row.inline_frames > 0 ? row.inline_frames : "-"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {rows.length === 0 && <p className="wb-muted">No functions match these filters.</p>}
+
+      <div className="wb-panel">
+        <div className="wb-table-scroll">
+          <table className="wb-table">
+            <thead>
+              <tr>
+                <th>{s.elfSub.fnColName}</th>
+                <th>{s.elfSub.fnColAddr}</th>
+                <th>{s.elfSub.fnColKind}</th>
+                <th>{s.elfSub.fnColSize}</th>
+                <th>{s.elfSub.fnColBlocks}</th>
+                <th>{s.elfSub.fnColCalls}</th>
+                <th>
+                  {m.elf.maxBlockCyclesCol} <TermHelp term="max_block_cycles" />
+                </th>
+                <th>{s.elfSub.fnColAction}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.id ?? row.address ?? row.name}>
+                  <th scope="row">
+                    <button
+                      type="button"
+                      className="tm-link-btn mono"
+                      onClick={() => onSelect(row)}
+                    >
+                      {row.name || row.address || "Unnamed"}
+                    </button>
+                  </th>
+                  <td className="mono">{row.address ?? "-"}</td>
+                  <td>
+                    <span className="tm-mini-pill">{row.kind ?? "fn"}</span>
+                  </td>
+                  <td className="mono">{row.size ?? "-"}</td>
+                  <td className="mono">{row.blocks}</td>
+                  <td className="mono">{row.calls}</td>
+                  <td className="mono">{formatCycles(row)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="wb-button wb-quiet tm-mini-btn"
+                      onClick={() => onSelect(row)}
+                    >
+                      <GitBranch size={13} /> {m.elf.functionsOpenCfgBtn}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {rows.length === 0 && <p className="wb-muted">{s.elfSub.fnEmptyMatch}</p>}
+        </div>
+      </div>
     </div>
   );
 }

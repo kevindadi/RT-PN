@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, ArrowRight, Cpu, Lock, RefreshCw } from "lucide-react";
 import { binarySystemModel } from "../api";
+import { useI18n } from "../i18n/context";
+import { TermHelp } from "../i18n/TermHelp";
 import {
   normalizeSystemModel,
   type DependencySpec,
@@ -12,6 +14,8 @@ import {
 } from "../model/systemModel";
 import type { ElfWorkflow } from "../types";
 
+type BridgeInputUnit = "ms" | "us" | "cycles";
+
 interface DraftRow {
   included: boolean;
   taskId: string;
@@ -22,8 +26,8 @@ interface DraftRow {
   kind: TaskKind;
   core: number;
   priority: number;
-  period: string;
-  deadline: string;
+  periodCycles: number | null;
+  deadlineCycles: number | null;
   bcetCycles?: number;
   wcetCycles: number;
   status: "bounded" | "partial" | "unbounded" | "unknown";
@@ -31,6 +35,35 @@ interface DraftRow {
   irqNumber?: number;
   vectorNumber?: number;
   locksText: string;
+}
+
+function cyclesToInputString(
+  cycles: number | null,
+  unit: BridgeInputUnit,
+  freqHz: number,
+): string {
+  if (cycles === null || cycles <= 0) return "";
+  if (unit === "cycles" || freqHz <= 0) return String(Math.round(cycles));
+  if (unit === "ms") {
+    const ms = (cycles / freqHz) * 1_000;
+    return Number(ms.toFixed(4)).toString();
+  }
+  const us = (cycles / freqHz) * 1_000_000;
+  return Number(us.toFixed(2)).toString();
+}
+
+function inputStringToCycles(
+  raw: string,
+  unit: BridgeInputUnit,
+  freqHz: number,
+): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const val = Number(trimmed);
+  if (!Number.isFinite(val) || val <= 0) return null;
+  if (unit === "cycles" || freqHz <= 0) return Math.max(1, Math.round(val));
+  if (unit === "ms") return Math.max(1, Math.round((val / 1_000) * freqHz));
+  return Math.max(1, Math.round((val / 1_000_000) * freqHz));
 }
 
 export function TaskMappingWizard({
@@ -46,15 +79,18 @@ export function TaskMappingWizard({
   onRefreshModelTimings: (candidates: ElfSystemCandidates, runId: string) => void;
   onOpenConfig: () => void;
 }) {
+  const { m, s } = useI18n();
   const [candidates, setCandidates] = useState<ElfSystemCandidates | null>(null);
   const [rows, setRows] = useState<DraftRow[]>([]);
   const [depEnabled, setDepEnabled] = useState<Record<number, boolean>>({});
   const [systemCores, setSystemCores] = useState(2);
+  const [inputUnit, setInputUnit] = useState<BridgeInputUnit>("ms");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [refreshNote, setRefreshNote] = useState("");
 
   const cfgArtifact = binary.artifacts.find((p) => p.endsWith(".cfg.json")) ?? "";
+  const freqHz = candidates?.frequencyHz ?? 0;
 
   useEffect(() => {
     if (!cfgArtifact) {
@@ -69,8 +105,9 @@ export function TaskMappingWizard({
         if (!alive) return;
         setCandidates(res);
         setSystemCores(Math.max(1, res.cores));
-        const freq = res.frequencyHz ?? 0;
-        const defaultPeriodCycles = freq > 0 ? String(Math.round(freq * 0.01)) : "100000";
+        const hz = res.frequencyHz ?? 0;
+        setInputUnit(hz > 0 ? "ms" : "cycles");
+        const defaultCycles = hz > 0 ? Math.round(hz * 0.01) : 100_000;
 
         setRows(
           res.tasks.map((cand) => {
@@ -87,8 +124,8 @@ export function TaskMappingWizard({
               kind: cand.suggestedKind,
               core: cand.coreId,
               priority: cand.rootKind === "isr" ? 140 : 100,
-              period: cand.suggestedKind === "periodic" ? defaultPeriodCycles : "",
-              deadline: cand.suggestedKind === "periodic" ? defaultPeriodCycles : "",
+              periodCycles: cand.suggestedKind === "periodic" ? defaultCycles : null,
+              deadlineCycles: cand.suggestedKind === "periodic" ? defaultCycles : null,
               bcetCycles: cand.bcetCycles ?? undefined,
               wcetCycles: cand.wcetCycles,
               status: cand.status,
@@ -102,7 +139,9 @@ export function TaskMappingWizard({
 
         const initialDeps: Record<number, boolean> = {};
         res.dependencies.forEach((dep, idx) => {
-          initialDeps[idx] = Boolean(dep.fromTask && dep.toTask && dep.fromTask !== dep.toTask);
+          initialDeps[idx] = Boolean(
+            dep.fromTask && dep.toTask && dep.fromTask !== dep.toTask,
+          );
         });
         setDepEnabled(initialDeps);
       })
@@ -137,17 +176,17 @@ export function TaskMappingWizard({
       fnToTaskId.set(row.functionId, row.taskId.trim());
       const locks = row.locksText
         .split(/[\s,;]+/)
-        .map((s) => s.trim())
+        .map((item) => item.trim())
         .filter(Boolean)
-        .map((s) => (s.startsWith("mutex") || s.startsWith("spin") ? s : `mutex_${s}`));
+        .map((item) =>
+          item.startsWith("mutex") || item.startsWith("spin") ? item : `mutex_${item}`,
+        );
       for (const lockId of locks) {
         lockMap.set(lockId, {
           id: lockId,
           kind: lockId.startsWith("spin") ? "spin" : "mutex",
         });
       }
-      const periodNum = row.period.trim() ? Number(row.period) : undefined;
-      const deadlineNum = row.deadline.trim() ? Number(row.deadline) : undefined;
       const lo = Math.max(0, Math.floor(row.bcetCycles ?? row.wcetCycles));
       const hi = Math.max(lo, Math.ceil(row.wcetCycles));
 
@@ -155,11 +194,15 @@ export function TaskMappingWizard({
         id: row.taskId.trim(),
         kind: row.kind,
         activation: {
-          period: row.kind === "periodic" && periodNum && periodNum > 0 ? periodNum : undefined,
+          period:
+            row.kind === "periodic" && row.periodCycles && row.periodCycles > 0
+              ? row.periodCycles
+              : undefined,
           start: true,
           end: true,
         },
-        deadline: deadlineNum && deadlineNum > 0 ? deadlineNum : undefined,
+        deadline:
+          row.deadlineCycles && row.deadlineCycles > 0 ? row.deadlineCycles : undefined,
         priority: row.priority,
         placement: { core: Math.max(0, Math.min(systemCores - 1, row.core)) },
         locks,
@@ -184,7 +227,6 @@ export function TaskMappingWizard({
       };
     });
 
-    // Map enabled concurrency dependencies
     const includedIds = new Set(tasks.map((t) => t.id));
     const groupedFork = new Map<string, string[]>();
     const edges: DependencySpec[] = [];
@@ -241,7 +283,7 @@ export function TaskMappingWizard({
     return (
       <div className="wb-empty" role="status">
         <RefreshCw size={22} className="spin" />
-        <h2>Extracting execution roots and concurrency sites...</h2>
+        <h2>{s.elfSub.bridgeExtracting}</h2>
       </div>
     );
   }
@@ -250,18 +292,27 @@ export function TaskMappingWizard({
     existingModel?.tasks.some((t) => t.timing.kind === "elf2tdg"),
   );
   const hasLockedRows = rows.some((r) => r.included && r.locksText.trim().length > 0);
-  const hasUnboundedRows = rows.some((r) => r.included && r.status !== "bounded");
+  const hasUnboundedRows = rows.some(
+    (r) => r.included && r.status !== "bounded" && r.status !== "partial",
+  );
+
+  const effectiveUnit: BridgeInputUnit = freqHz > 0 ? inputUnit : "cycles";
+  const unitShort = effectiveUnit === "cycles" ? "cy" : effectiveUnit;
+
+  const statusLabel = (st: DraftRow["status"]) => {
+    if (st === "bounded") return m.elf.statusBounded;
+    if (st === "partial") return m.elf.statusPartial;
+    if (st === "unbounded") return m.elf.statusUnbounded;
+    return m.elf.statusUnknown;
+  };
 
   return (
     <div className="wb-document">
       <section className="wb-notice">
-        <Cpu size={21} />
+        <Cpu size={22} />
         <div>
-          <h2>Bridge ELF local timing into a PTPN task model (cycles)</h2>
-          <p>
-            elf2tdg recovers execution roots, local cycle bounds, RTOS lock call sites, and spawn edges.
-            Supply system-level attributes (cores, priorities, periods/deadlines in <strong>cycles</strong>, and global lock names) to verify scheduling and deadlocks in PTPN.
-          </p>
+          <h2>{m.elf.bridgeBannerTitle}</h2>
+          <p>{m.elf.bridgeBannerDesc}</p>
         </div>
         <div className="wb-actions">
           {hasBoundElfTasks && candidates && (
@@ -270,10 +321,10 @@ export function TaskMappingWizard({
               className="wb-button"
               onClick={() => {
                 onRefreshModelTimings(candidates, `elf-${Date.now()}`);
-                setRefreshNote("Refreshed ELF cycle bounds in the active task model without overwriting periods or priorities.");
+                setRefreshNote(m.elf.bridgeRefreshedNote);
               }}
             >
-              <RefreshCw size={14} /> Refresh existing model timings
+              <RefreshCw size={14} /> {m.elf.bridgeRefreshBtn}
             </button>
           )}
           <button
@@ -282,25 +333,31 @@ export function TaskMappingWizard({
             disabled={!candidates || rows.every((r) => !r.included)}
             onClick={buildPromotedModel}
           >
-            Build task model &amp; edit <ArrowRight size={15} />
+            {m.elf.bridgeBuildBtn} <ArrowRight size={15} />
           </button>
         </div>
       </section>
 
-      {error && <p className="wb-error-text" role="alert">{error}</p>}
-      {refreshNote && <p className="wb-muted" role="status">{refreshNote}</p>}
+      {error && (
+        <p className="wb-error-text" role="alert">
+          {error}
+        </p>
+      )}
+      {refreshNote && (
+        <p className="wb-muted" role="status">
+          {refreshNote}
+        </p>
+      )}
 
       {hasUnboundedRows && (
         <section className="wb-notice wb-notice-warning">
           <AlertTriangle size={19} />
           <div>
-            <h2>Some selected roots do not have a bounded WCET yet</h2>
-            <p>
-              Enable a <code>[wcet]</code> board profile or loop bounds in Configuration for tighter local cycle bounds. Static block sums are used as fallback estimates.
-            </p>
+            <h2>{m.elf.bridgeUnboundedWarnTitle}</h2>
+            <p>{m.elf.bridgeUnboundedWarnDesc}</p>
           </div>
           <button type="button" className="wb-button" onClick={onOpenConfig}>
-            Configure hardware &amp; WCET
+            {m.elf.timingEditHardwareBtn}
           </button>
         </section>
       )}
@@ -309,61 +366,84 @@ export function TaskMappingWizard({
         <section className="wb-notice wb-notice-warning">
           <Lock size={19} />
           <div>
-            <h2>Unsplit lock timing warning (split: whole)</h2>
-            <p>
-              elf2tdg detects lock call sites without splitting pre / critical / post cycle bounds yet. Promoted locked tasks remain analyzable with a warning; critical-section duration starts at 0 cycles unless refined manually in the Task Inspector.
-            </p>
+            <h2>
+              {m.elf.bridgeLockSplitWarnTitle} <TermHelp term="lock_split_whole" />
+            </h2>
+            <p>{m.elf.bridgeLockSplitWarnDesc}</p>
           </div>
         </section>
       )}
 
       <section className="wb-panel">
         <div className="wb-panel-heading">
-          <h2>Execution roots ({rows.length})</h2>
-          <label className="tm-inline-toggle">
-            <span>Total CPU cores in target system:</span>
-            <input
-              type="number"
-              min={1}
-              max={64}
-              className="tm-small-num"
-              value={systemCores}
-              onChange={(e) => setSystemCores(Math.max(1, Number(e.target.value) || 1))}
-            />
-          </label>
+          <h2>
+            {m.elf.bridgeRootsHeading} ({rows.length})
+          </h2>
+          <div className="wb-actions">
+            {freqHz > 0 && (
+              <label className="tm-inline-toggle">
+                <span>{m.elf.bridgeInputUnitLabel}:</span>
+                <select
+                  value={effectiveUnit}
+                  onChange={(e) => setInputUnit(e.target.value as BridgeInputUnit)}
+                >
+                  <option value="ms">{m.elf.bridgeUnitMs}</option>
+                  <option value="us">{m.elf.bridgeUnitUs}</option>
+                  <option value="cycles">{m.elf.bridgeUnitCycles}</option>
+                </select>
+              </label>
+            )}
+            <label className="tm-inline-toggle">
+              <span>{m.elf.bridgeTargetCoresLabel}</span>
+              <input
+                type="number"
+                min={1}
+                max={64}
+                className="tm-small-num"
+                value={systemCores}
+                onChange={(e) => setSystemCores(Math.max(1, Number(e.target.value) || 1))}
+              />
+            </label>
+          </div>
         </div>
-        {candidates?.frequencyHz ? (
-          <p className="wb-muted">
-            Core clock {(candidates.frequencyHz / 1e6).toFixed(1)} MHz: 1 ms ={" "}
-            {Math.round(candidates.frequencyHz / 1000).toLocaleString("en-US")} cycles, 100 us ={" "}
-            {Math.round(candidates.frequencyHz / 10_000).toLocaleString("en-US")} cycles.
-          </p>
-        ) : (
-          <p className="wb-muted">
-            Time unit is CPU cycles. Enter periods and relative deadlines in cycles.
-          </p>
-        )}
+
+        <p className="wb-muted">
+          {freqHz > 0
+            ? m.elf.bridgeFreqUnitHint
+                .replace("{mhz}", (freqHz / 1e6).toFixed(1))
+                .replace("{unit}", unitShort)
+            : m.elf.bridgeNoFreqUnitHint}
+        </p>
 
         <div className="wb-table-scroll">
           <table className="tm-grid">
             <thead>
               <tr>
-                <th>Use</th>
-                <th>Task ID</th>
-                <th>Root kind</th>
-                <th>Local cycles</th>
-                <th>Status</th>
-                <th>Model kind</th>
-                <th>Core</th>
-                <th>Priority</th>
-                <th>Period (cy)</th>
-                <th>Deadline (cy)</th>
-                <th>Global locks (mutex_*/spin_*)</th>
+                <th>{s.elfSub.bridgeColUse}</th>
+                <th>{s.elfSub.bridgeColTask}</th>
+                <th>{s.elfSub.bridgeColRootKind}</th>
+                <th>{s.elfSub.bridgeColCycles}</th>
+                <th>
+                  {s.elfSub.bridgeColStatus} <TermHelp term="root_status" />
+                </th>
+                <th>{s.elfSub.bridgeColModelKind}</th>
+                <th>{s.elfSub.bridgeColCore}</th>
+                <th>{s.elfSub.bridgeColPrio}</th>
+                <th>
+                  {s.elfSub.bridgeColPeriod} ({unitShort})
+                </th>
+                <th>
+                  {s.elfSub.bridgeColDeadline} ({unitShort})
+                </th>
+                <th>{s.elfSub.bridgeColLocks}</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((row, idx) => (
-                <tr key={`${row.functionId}-${idx}`} className={row.included ? "" : "tm-row-dim"}>
+                <tr
+                  key={`${row.functionId}-${idx}`}
+                  className={row.included ? "" : "tm-row-dim"}
+                >
                   <td>
                     <input
                       type="checkbox"
@@ -392,19 +472,28 @@ export function TaskMappingWizard({
                     {row.bcetCycles !== undefined
                       ? `${Math.floor(row.bcetCycles)}..${Math.ceil(row.wcetCycles)}`
                       : Math.ceil(row.wcetCycles)}
+                    {freqHz > 0 && (
+                      <small className="tm-dim mono" style={{ display: "block" }}>
+                        ~{((row.wcetCycles / freqHz) * 1e6).toFixed(1)} us
+                      </small>
+                    )}
                   </td>
                   <td>
-                    <span className={`tm-status-${row.status}`}>{row.status}</span>
+                    <span className={`tm-status-badge tm-status-${row.status}`}>
+                      {statusLabel(row.status)}
+                    </span>
                   </td>
                   <td>
                     <select
                       value={row.kind}
-                      onChange={(e) => updateRow(idx, { kind: e.target.value as TaskKind })}
+                      onChange={(e) =>
+                        updateRow(idx, { kind: e.target.value as TaskKind })
+                      }
                     >
-                      <option value="periodic">periodic</option>
-                      <option value="aperiodic">aperiodic</option>
-                      <option value="normal">normal</option>
-                      <option value="interrupt">interrupt</option>
+                      <option value="periodic">{s.elfSub.bridgeKindPeriodic}</option>
+                      <option value="aperiodic">{s.elfSub.bridgeKindAperiodic}</option>
+                      <option value="normal">{s.elfSub.bridgeKindNormal}</option>
+                      <option value="interrupt">{s.elfSub.bridgeKindInterrupt}</option>
                     </select>
                   </td>
                   <td>
@@ -424,35 +513,77 @@ export function TaskMappingWizard({
                       type="number"
                       className="tm-cell-input mono"
                       value={row.priority}
-                      onChange={(e) => updateRow(idx, { priority: Number(e.target.value) || 100 })}
+                      onChange={(e) =>
+                        updateRow(idx, { priority: Number(e.target.value) || 100 })
+                      }
                     />
                   </td>
                   <td>
                     {row.kind === "periodic" ? (
-                      <input
-                        type="number"
-                        min={1}
-                        className="tm-cell-input mono"
-                        value={row.period}
-                        onChange={(e) => updateRow(idx, { period: e.target.value })}
-                      />
+                      <div>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          className="tm-cell-input mono"
+                          value={cyclesToInputString(
+                            row.periodCycles,
+                            effectiveUnit,
+                            freqHz,
+                          )}
+                          onChange={(e) =>
+                            updateRow(idx, {
+                              periodCycles: inputStringToCycles(
+                                e.target.value,
+                                effectiveUnit,
+                                freqHz,
+                              ),
+                            })
+                          }
+                        />
+                        {effectiveUnit !== "cycles" && row.periodCycles && (
+                          <small className="tm-dim mono" style={{ display: "block" }}>
+                            {row.periodCycles.toLocaleString("en-US")} cy
+                          </small>
+                        )}
+                      </div>
                     ) : (
                       <span className="tm-dim">-</span>
                     )}
                   </td>
                   <td>
-                    <input
-                      type="number"
-                      min={0}
-                      className="tm-cell-input mono"
-                      value={row.deadline}
-                      onChange={(e) => updateRow(idx, { deadline: e.target.value })}
-                    />
+                    <div>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        className="tm-cell-input mono"
+                        value={cyclesToInputString(
+                          row.deadlineCycles,
+                          effectiveUnit,
+                          freqHz,
+                        )}
+                        onChange={(e) =>
+                          updateRow(idx, {
+                            deadlineCycles: inputStringToCycles(
+                              e.target.value,
+                              effectiveUnit,
+                              freqHz,
+                            ),
+                          })
+                        }
+                      />
+                      {effectiveUnit !== "cycles" && row.deadlineCycles && (
+                        <small className="tm-dim mono" style={{ display: "block" }}>
+                          {row.deadlineCycles.toLocaleString("en-US")} cy
+                        </small>
+                      )}
+                    </div>
                   </td>
                   <td>
                     <input
                       className="tm-cell-input mono"
-                      placeholder="mutex_1, ..."
+                      placeholder="spi_bus, can_tx..."
                       value={row.locksText}
                       onChange={(e) => updateRow(idx, { locksText: e.target.value })}
                     />
@@ -466,20 +597,20 @@ export function TaskMappingWizard({
 
       {candidates && candidates.dependencies.length > 0 && (
         <section className="wb-panel">
-          <h2>Recovered concurrency dependencies ({candidates.dependencies.length})</h2>
-          <p className="wb-muted">
-            Confirm which recovered spawn / join / callback edges should become task dependencies.
-          </p>
+          <h2>
+            {m.elf.bridgeDepsHeading} ({candidates.dependencies.length})
+          </h2>
+          <p className="wb-muted">{m.elf.bridgeDepsDesc}</p>
           <div className="wb-table-scroll">
             <table className="wb-table">
               <thead>
                 <tr>
-                  <th>Import</th>
-                  <th>Kind</th>
-                  <th>From</th>
-                  <th>To</th>
-                  <th>Runtime API</th>
-                  <th>Confidence</th>
+                  <th>{s.elfSub.bridgeDepImport}</th>
+                  <th>{s.elfSub.bridgeDepKind}</th>
+                  <th>{s.elfSub.bridgeDepFrom}</th>
+                  <th>{s.elfSub.bridgeDepTo}</th>
+                  <th>{s.elfSub.bridgeDepApi}</th>
+                  <th>{s.elfSub.bridgeDepConf}</th>
                 </tr>
               </thead>
               <tbody>

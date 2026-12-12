@@ -1,127 +1,62 @@
 import { useEffect, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { Plus, Trash2 } from "lucide-react";
+import { CheckCircle2, Cpu, Download, Play, Plus, Sparkles, Trash2 } from "lucide-react";
 
 import { binaryListPasses, writeTextFile } from "./api";
+import {
+  applyQuickPreset,
+  buildHardwareProfileToml,
+  CPU_MODELS,
+  recommendedPresetsForArch,
+  type HardwareSetupState,
+  type MemoryRegionRow,
+  type QuickPresetId,
+} from "./binary/hardwareProfile";
+import { useI18n } from "./i18n/context";
+import { TermHelp } from "./i18n/TermHelp";
 import { InstructionTiming } from "./InstructionTiming";
-import type { BinaryOptions, BinaryProfile, ElfWorkflow } from "./types";
+import type { BinaryProfile, ElfWorkflow } from "./types";
 
-const CPU_MODELS = [
-  "cortex-m0",
-  "cortex-m0plus",
-  "cortex-m3",
-  "cortex-m4",
-  "cortex-m7",
-  "cortex-m33",
-  "riscv32",
-  "riscv32-bounded",
-  "riscv64",
-  "riscv64-bounded",
-  "aarch64",
-  "aarch64-bounded",
-  "x86-64",
-];
-
-export interface LoopBoundRow {
-  header: string;
-  bound: number;
-}
-
-interface MemoryRegionRow {
-  name: string;
-  kind: "flash" | "ram" | "peripheral";
-  start: string;
-  size: string;
-  executable: boolean;
-  fetchWait: number;
-  readWait: number;
-  writeWait: number;
-}
-
-function archFamilyForCpu(cpu: string): string {
-  if (cpu.startsWith("cortex-m")) return "thumb";
-  if (cpu.startsWith("riscv32")) return "riscv32";
-  if (cpu.startsWith("riscv64")) return "riscv64";
-  if (cpu.startsWith("aarch64")) return "aarch64";
-  if (cpu.startsWith("x86")) return "x86-64";
-  return "thumb";
-}
+export type { LoopBoundRow } from "./binary/hardwareProfile";
 
 export function BinaryConfiguration({
   binary,
-  options,
+  setup,
+  activeBoardProfilePath,
   profiles,
   busy,
-  loopBounds,
-  onLoopBoundsChange,
-  onOptionsChange,
+  onSetupChange,
+  onRunWithSetup,
+  onBrowseCfgOnly,
   onReloadProfiles,
 }: {
   binary: ElfWorkflow | null;
-  options: BinaryOptions;
+  setup: HardwareSetupState;
+  activeBoardProfilePath?: string;
   profiles: BinaryProfile[];
   busy: boolean;
-  loopBounds?: LoopBoundRow[];
-  onLoopBoundsChange?: (rows: LoopBoundRow[]) => void;
-  onOptionsChange: (next: BinaryOptions) => void;
+  onSetupChange: (next: HardwareSetupState) => void;
+  onRunWithSetup: (next?: HardwareSetupState) => void;
+  onBrowseCfgOnly?: () => void;
   onReloadProfiles: () => void;
 }) {
+  const { m, s } = useI18n();
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
   const [passesText, setPassesText] = useState("");
-
-  // Structured profile composer state
-  const [profileName, setProfileName] = useState("custom-board");
-  const [coreHz, setCoreHz] = useState(168_000_000);
-  const [enablePipeline, setEnablePipeline] = useState(false);
-  const [enableIcache, setEnableIcache] = useState(false);
-  const [icacheSize, setIcacheSize] = useState(16384);
-  const [icachePenalty, setIcachePenalty] = useState(20);
-  const [enableDcache, setEnableDcache] = useState(false);
-  const [dcacheSize, setDcacheSize] = useState(16384);
-  const [dcachePenalty, setDcachePenalty] = useState(20);
-  const [branchModel, setBranchModel] = useState<string>("none");
-  const [branchPenalty, setBranchPenalty] = useState(3);
-  const [enableMulticore, setEnableMulticore] = useState(false);
-  const [mcCores, setMcCores] = useState(2);
-  const [mcCoreId, setMcCoreId] = useState(0);
-  const [mcReadCycles, setMcReadCycles] = useState(4);
-  const [mcWriteCycles, setMcWriteCycles] = useState(4);
-  const [mcFetchCycles, setMcFetchCycles] = useState(2);
-  const [enableWcet, setEnableWcet] = useState(true);
-  const [defaultLoopBound, setDefaultLoopBound] = useState(8);
-  const [boundNonterminating, setBoundNonterminating] = useState(true);
   const [newLoopHeader, setNewLoopHeader] = useState("");
   const [newLoopBound, setNewLoopBound] = useState(16);
-  const [regions, setRegions] = useState<MemoryRegionRow[]>([
-    {
-      name: "flash",
-      kind: "flash",
-      start: "0x08000000",
-      size: "0x00100000",
-      executable: true,
-      fetchWait: 2,
-      readWait: 2,
-      writeWait: 0,
-    },
-    {
-      name: "sram",
-      kind: "ram",
-      start: "0x20000000",
-      size: "0x00040000",
-      executable: false,
-      fetchWait: 0,
-      readWait: 0,
-      writeWait: 0,
-    },
-  ]);
 
-  const activeLoops = loopBounds ?? [];
-  const selectedProfile = profiles.find((candidate) => candidate.path === options.board_profile);
+  const detectedArch =
+    binary && typeof binary.image?.arch === "string" ? binary.image.arch : "";
+  const recommendedPresets = recommendedPresetsForArch(detectedArch);
+
+  const passTargetProfile =
+    setup.mode === "external" ? setup.externalProfilePath : activeBoardProfilePath;
 
   useEffect(() => {
     let alive = true;
-    binaryListPasses(options.board_profile)
+    binaryListPasses(passTargetProfile || undefined)
       .then((text) => {
         if (alive) setPassesText(text);
       })
@@ -131,7 +66,11 @@ export function BinaryConfiguration({
     return () => {
       alive = false;
     };
-  }, [options.board_profile]);
+  }, [passTargetProfile]);
+
+  const patch = (partial: Partial<HardwareSetupState>) => {
+    onSetupChange({ ...setup, ...partial });
+  };
 
   const openProfileFile = async () => {
     setProblem("");
@@ -141,7 +80,12 @@ export function BinaryConfiguration({
         filters: [{ name: "Board profiles", extensions: ["toml", "json"] }],
       });
       if (typeof path === "string") {
-        onOptionsChange({ ...options, board_profile: path, cpu: undefined });
+        const matched = profiles.find((p) => p.path === path);
+        patch({
+          mode: "external",
+          externalProfilePath: path,
+          cpu: matched?.cpu ?? setup.cpu,
+        });
       }
     } catch (error) {
       setProblem(String(error));
@@ -159,245 +103,300 @@ export function BinaryConfiguration({
           { name: "All files", extensions: ["*"] },
         ],
       });
-      if (typeof path === "string") {
-        const current = options.flowfacts ?? [];
-        if (!current.includes(path)) {
-          onOptionsChange({ ...options, flowfacts: [...current, path] });
-        }
+      if (typeof path === "string" && !setup.flowfacts.includes(path)) {
+        patch({ flowfacts: [...setup.flowfacts, path] });
       }
     } catch (error) {
       setProblem(String(error));
     }
   };
 
-  const buildGeneratedToml = () => {
-    const cpu = options.cpu || selectedProfile?.cpu || "cortex-m4";
-    const arch = archFamilyForCpu(cpu);
-    const lines: string[] = [
-      "schema_version = 2",
-      `id = "board:${profileName.replace(/[^A-Za-z0-9_-]/g, "-")}"`,
-      `name = "${profileName}"`,
-      `arch = "${arch}"`,
-      `cpu = "${cpu}"`,
-      "",
-      "[clocks.core]",
-      `hz = ${Math.max(1000, Math.round(coreHz))}`,
-      "",
-    ];
-
-    for (const r of regions) {
-      lines.push(
-        "[[memory]]",
-        `name = "${r.name}"`,
-        `kind = "${r.kind}"`,
-        `start = ${r.start}`,
-        `size = ${r.size}`,
-        `executable = ${r.executable}`,
-        `fetch_wait_states = ${Math.max(0, r.fetchWait)}`,
-        `data_read_wait_states = ${Math.max(0, r.readWait)}`,
-        `data_write_wait_states = ${Math.max(0, r.writeWait)}`,
-        "",
-      );
-    }
-
-    if (enablePipeline && cpu === "cortex-m4") {
-      lines.push("[pipeline]", "issue_width = 1", "branch_penalty = { min = 1, max = 3 }", "");
-    }
-    if (enableIcache) {
-      lines.push(
-        "[instruction_cache]",
-        `size = ${icacheSize}`,
-        "line_bytes = 32",
-        "ways = 4",
-        `miss_penalty = ${icachePenalty}`,
-        "",
-      );
-    }
-    if (enableDcache) {
-      lines.push(
-        "[data_cache]",
-        `size = ${dcacheSize}`,
-        "line_bytes = 32",
-        "ways = 4",
-        `miss_penalty = ${dcachePenalty}`,
-        "",
-      );
-    }
-    if (branchModel !== "none") {
-      lines.push(
-        "[branch_prediction]",
-        `model = "${branchModel}"`,
-        `mispredict_penalty = ${branchPenalty}`,
-        "",
-      );
-    }
-    if (enableMulticore) {
-      lines.push(
-        "[multicore]",
-        'model = "access-budget"',
-        `cores = ${Math.max(2, mcCores)}`,
-        `core_id = ${Math.max(0, Math.min(mcCores - 1, mcCoreId))}`,
-        `data_read_interference_cycles = ${mcReadCycles}`,
-        `data_write_interference_cycles = ${mcWriteCycles}`,
-        `instruction_fetch_interference_cycles = ${mcFetchCycles}`,
-        "",
-      );
-    }
-    if (enableWcet) {
-      lines.push(
-        "[wcet]",
-        `default_loop_bound = ${Math.max(1, defaultLoopBound)}`,
-        `bound_nonterminating_loops = ${boundNonterminating}`,
-        "",
-      );
-      for (const lb of activeLoops) {
-        lines.push(
-          "[[wcet.loop_bounds]]",
-          `header = ${lb.header.startsWith("0x") ? lb.header : `0x${lb.header}`}`,
-          `bound = ${Math.max(1, Math.round(lb.bound))}`,
-          "",
-        );
-      }
-    }
-    return lines.join("\n");
-  };
-
-  const saveStructuredProfile = async () => {
+  const exportProfileToml = async () => {
     setProblem("");
     setNote("");
     try {
+      const toml = buildHardwareProfileToml({
+        ...setup,
+        cpu: setup.cpu || "cortex-m4",
+      });
       const target = await save({
-        defaultPath: `${profileName || "board-profile"}.toml`,
+        defaultPath: `${setup.profileName || setup.cpu || "board-profile"}.toml`,
         filters: [{ name: "Board profile TOML", extensions: ["toml"] }],
       });
       if (!target) return;
-      const toml = buildGeneratedToml();
       await writeTextFile(target, toml);
-      const cpu = options.cpu || selectedProfile?.cpu || "cortex-m4";
-      onOptionsChange({ ...options, cpu, board_profile: target });
-      setNote(`Saved and selected ${target}. Click Run timing analysis to apply.`);
+      setNote(target);
     } catch (reason) {
       setProblem(String(reason));
     }
   };
 
+  const triggerPreset = (presetId: QuickPresetId) => {
+    const next = applyQuickPreset(setup, presetId);
+    onSetupChange(next);
+    onRunWithSetup(next);
+  };
+
   return (
     <div className="wb-document">
+      {/* Quick 1-Click Target Preset Selector */}
+      <section className="wb-panel wb-preset-hero">
+        <div className="wb-panel-heading">
+          <div>
+            <span className="wb-badge-pill">
+              <Sparkles size={13} /> {m.elf.autoStageBadge}
+            </span>
+            <h2 style={{ marginTop: 6 }}>{m.elf.quickSetupTitle}</h2>
+          </div>
+          {detectedArch && (
+            <span className="wb-arch-chip mono">
+              <Cpu size={14} /> {m.elf.detectedArchLabel}: <strong>{detectedArch}</strong>
+            </span>
+          )}
+        </div>
+        <p className="wb-muted">{m.elf.quickSetupDesc}</p>
+
+        <div className="wb-preset-grid">
+          {recommendedPresets.map((presetId) => {
+            const card = m.elf.presetCards[presetId];
+            const isSelected =
+              setup.mode === "managed" &&
+              ((presetId === "m4Quick" && setup.cpu === "cortex-m4") ||
+                (presetId === "m7Cache" && setup.cpu === "cortex-m7" && setup.enableIcache) ||
+                (presetId === "riscvQuick" && setup.cpu.startsWith("riscv")) ||
+                (presetId === "aarch64Quick" && setup.cpu.startsWith("aarch64")) ||
+                (presetId === "x86Quick" && setup.cpu.startsWith("x86")));
+            return (
+              <div
+                key={presetId}
+                className={`wb-preset-card ${isSelected ? "is-selected" : ""}`}
+              >
+                <div>
+                  <h3>{card.title}</h3>
+                  <p>{card.desc}</p>
+                </div>
+                <button
+                  type="button"
+                  className={`wb-button ${isSelected ? "" : "wb-primary"}`}
+                  disabled={busy}
+                  onClick={() => triggerPreset(presetId)}
+                >
+                  <Play size={14} /> {m.elf.recommendedPresetBtn}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {onBrowseCfgOnly && (
+          <div className="wb-actions" style={{ marginTop: 10 }}>
+            <button type="button" className="wb-button wb-quiet" onClick={onBrowseCfgOnly}>
+              {m.elf.browseCfgOnlyBtn}
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Main Unified Hardware & WCET Solver Configuration */}
       <section className="wb-panel">
-        <h2>Hardware &amp; WCET solver options</h2>
-        <p className="wb-muted">
-          Select the CPU timing model, board profile, WCET path solver (longest-path or IPET microlp), and external F4/FFX flow facts.
-        </p>
+        <div className="wb-panel-heading">
+          <div>
+            <h2>
+              {m.elf.configModeTitle} <TermHelp term="board_profile" />
+            </h2>
+            <p className="wb-muted">{m.elf.configModeSubtitle}</p>
+          </div>
+          <div className="wb-actions">
+            {setup.mode === "managed" && (
+              <button
+                type="button"
+                className="wb-button"
+                disabled={busy}
+                onClick={() => void exportProfileToml()}
+              >
+                <Download size={14} /> {m.elf.exportTomlBtn}
+              </button>
+            )}
+            <button
+              type="button"
+              className="wb-button wb-primary"
+              disabled={busy}
+              onClick={() => onRunWithSetup(setup)}
+            >
+              <Play size={14} /> {m.elf.applyAndRunBtn}
+            </button>
+          </div>
+        </div>
+
+        {/* Mode Switcher: Visual Managed vs External .toml */}
+        <div className="wb-mode-switch" role="radiogroup" aria-label={m.elf.configModeTitle}>
+          <button
+            type="button"
+            className={`wb-mode-card ${setup.mode === "managed" ? "is-active" : ""}`}
+            aria-pressed={setup.mode === "managed"}
+            disabled={busy}
+            onClick={() => patch({ mode: "managed" })}
+          >
+            <div className="wb-mode-card-head">
+              <CheckCircle2 size={16} />
+              <strong>{m.elf.modeManagedLabel}</strong>
+            </div>
+            <small>{m.elf.modeManagedDesc}</small>
+          </button>
+          <button
+            type="button"
+            className={`wb-mode-card ${setup.mode === "external" ? "is-active" : ""}`}
+            aria-pressed={setup.mode === "external"}
+            disabled={busy}
+            onClick={() => patch({ mode: "external" })}
+          >
+            <div className="wb-mode-card-head">
+              <Cpu size={16} />
+              <strong>{m.elf.modeExternalLabel}</strong>
+            </div>
+            <small>{m.elf.modeExternalDesc}</small>
+          </button>
+        </div>
+
         <fieldset className="wb-fields" disabled={busy}>
+          {setup.mode === "managed" ? (
+            <>
+              <label>
+                <span>{m.elf.cpuModelLabel}</span>
+                <select
+                  value={setup.cpu}
+                  onChange={(e) => patch({ cpu: e.target.value })}
+                >
+                  <option value="">{m.elf.cpuAutoOption}</option>
+                  {setup.cpu && !(CPU_MODELS as readonly string[]).includes(setup.cpu) && (
+                    <option value={setup.cpu}>{setup.cpu}</option>
+                  )}
+                  {CPU_MODELS.map((cpu) => (
+                    <option key={cpu} value={cpu}>
+                      {cpu}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span>{m.elf.coreClockMhzLabel}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10000}
+                  step="any"
+                  value={setup.coreMhz}
+                  onChange={(e) => patch({ coreMhz: Math.max(1, Number(e.target.value) || 100) })}
+                />
+              </label>
+            </>
+          ) : (
+            <label>
+              <span>{m.elf.boardProfileSelectLabel}</span>
+              <select
+                value={setup.externalProfilePath}
+                onChange={(e) => {
+                  const path = e.target.value;
+                  const prof = profiles.find((p) => p.path === path);
+                  patch({
+                    externalProfilePath: path,
+                    cpu: prof?.cpu ?? setup.cpu,
+                  });
+                }}
+              >
+                <option value="">{m.elf.noBoardProfileOption}</option>
+                {setup.externalProfilePath &&
+                  !profiles.some((p) => p.path === setup.externalProfilePath) && (
+                    <option value={setup.externalProfilePath}>
+                      {setup.externalProfilePath.split(/[\\/]/).pop()}
+                    </option>
+                  )}
+                {profiles.map((prof) => (
+                  <option key={prof.path} value={prof.path}>
+                    {prof.name} {prof.cpu ? `(${prof.cpu})` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
           <label>
-            <span>CPU timing model</span>
+            <span>
+              {m.elf.wcetSolverLabel} <TermHelp term="ipet" />
+            </span>
             <select
-              value={options.cpu ?? ""}
-              onChange={(event) =>
-                onOptionsChange({ ...options, cpu: event.target.value || undefined })
-              }
-            >
-              <option value="">Auto-detect or use profile</option>
-              {options.cpu && !CPU_MODELS.includes(options.cpu) && (
-                <option>{options.cpu}</option>
-              )}
-              {CPU_MODELS.map((cpu) => (
-                <option key={cpu}>{cpu}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>Board profile (.toml)</span>
-            <select
-              value={options.board_profile ?? ""}
-              onChange={(event) => {
-                const path = event.target.value;
-                const profile = profiles.find((candidate) => candidate.path === path);
-                onOptionsChange({
-                  ...options,
-                  board_profile: path || undefined,
-                  cpu: profile?.cpu ?? options.cpu,
-                });
-              }}
-            >
-              <option value="">No board profile</option>
-              {options.board_profile && !selectedProfile && (
-                <option value={options.board_profile}>
-                  {options.board_profile.split(/[\\/]/).pop()}
-                </option>
-              )}
-              {profiles.map((profile) => (
-                <option key={profile.path} value={profile.path}>
-                  {profile.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>Core frequency override</span>
-            <input
-              value={options.freq ?? ""}
-              placeholder="Use profile or e.g. 168MHz"
-              onChange={(event) =>
-                onOptionsChange({ ...options, freq: event.target.value || undefined })
-              }
-            />
-          </label>
-          <label>
-            <span>WCET path backend</span>
-            <select
-              value={options.path_analysis ?? ""}
+              value={setup.requireSafe ? "ipet" : setup.pathAnalysis || "longest-path"}
               onChange={(e) =>
-                onOptionsChange({ ...options, path_analysis: e.target.value || undefined })
+                patch({
+                  pathAnalysis: e.target.value as HardwareSetupState["pathAnalysis"],
+                })
               }
             >
-              <option value="">Default (longest-path)</option>
-              <option value="longest-path">CFG Longest Path</option>
-              <option value="ipet">IPET / ILP (microlp)</option>
+              <option value="longest-path">{m.elf.wcetSolverLongest}</option>
+              <option value="ipet">{m.elf.wcetSolverIpet}</option>
             </select>
           </label>
+
           <label className="tm-check-field">
-            <span>Certification gate</span>
+            <span>{m.elf.certGateLabel}</span>
             <span className="tm-inline-toggle">
               <input
                 type="checkbox"
-                checked={Boolean(options.require_safe)}
+                checked={setup.requireSafe}
                 onChange={(e) =>
-                  onOptionsChange({ ...options, require_safe: e.target.checked })
+                  patch({
+                    requireSafe: e.target.checked,
+                    pathAnalysis: e.target.checked ? "ipet" : setup.pathAnalysis,
+                  })
                 }
               />
-              <span>Require safe upper bound (--require-safe)</span>
+              <span>{m.elf.certGateDesc}</span>
             </span>
           </label>
         </fieldset>
 
         <div className="wb-actions">
-          <button className="wb-button" disabled={busy} onClick={() => void openProfileFile()}>
-            Open profile file
+          {setup.mode === "external" && (
+            <button
+              type="button"
+              className="wb-button"
+              disabled={busy}
+              onClick={() => void openProfileFile()}
+            >
+              {m.elf.browseProfileBtn}
+            </button>
+          )}
+          <button
+            type="button"
+            className="wb-button"
+            disabled={busy}
+            onClick={() => void addFlowFactFile()}
+          >
+            <Plus size={14} /> {m.elf.addFlowFactsBtn}
           </button>
-          <button className="wb-button" disabled={busy} onClick={() => void addFlowFactFile()}>
-            <Plus size={14} /> Add F4/FFX flow facts
-          </button>
-          {profiles.length === 0 && (
-            <button className="wb-button wb-quiet" disabled={busy} onClick={onReloadProfiles}>
+          <TermHelp term="flow_facts" />
+          {profiles.length === 0 && setup.mode === "external" && (
+            <button
+              type="button"
+              className="wb-button wb-quiet"
+              disabled={busy}
+              onClick={onReloadProfiles}
+            >
               Reload profiles
             </button>
           )}
         </div>
 
-        {(options.flowfacts?.length ?? 0) > 0 && (
+        {setup.flowfacts.length > 0 && (
           <div className="tm-edge-list" style={{ marginTop: 10 }}>
-            {(options.flowfacts ?? []).map((ff) => (
+            {setup.flowfacts.map((ff) => (
               <span key={ff} className="tm-edge-pill mono">
                 {ff.split(/[\\/]/).pop()}
                 <button
                   type="button"
                   aria-label={`Remove ${ff}`}
                   onClick={() =>
-                    onOptionsChange({
-                      ...options,
-                      flowfacts: (options.flowfacts ?? []).filter((item) => item !== ff),
-                    })
+                    patch({ flowfacts: setup.flowfacts.filter((item) => item !== ff) })
                   }
                 >
                   <Trash2 size={12} />
@@ -407,11 +406,6 @@ export function BinaryConfiguration({
           </div>
         )}
 
-        {selectedProfile?.cpu && options.cpu && selectedProfile.cpu !== options.cpu && (
-          <p className="wb-warning" role="alert">
-            This board profile requires {selectedProfile.cpu}.
-          </p>
-        )}
         {problem && (
           <p className="wb-error-text" role="alert">
             {problem}
@@ -419,464 +413,503 @@ export function BinaryConfiguration({
         )}
         {note && (
           <p className="wb-muted" role="status">
-            {note}
+            Saved: {note}
           </p>
         )}
       </section>
 
-      <details className="wb-panel wb-disclosure">
-        <summary>Structured board profile builder (memory, caches, multicore, loop bounds)</summary>
-        <p className="wb-muted">
-          Compose a validated schema v2 TOML profile without hand-writing TOML tables, then save and bind it to the next run.
-        </p>
-        <fieldset className="wb-fields" disabled={busy}>
+      {/* Loop Bounds Section (Always visible & directly synced with CFG Step 2!) */}
+      <section className="wb-panel">
+        <div className="wb-panel-heading">
+          <h2>
+            {m.elf.loopBoundsHeading} <TermHelp term="loop_bound" />
+          </h2>
+        </div>
+        <p className="wb-muted">{m.elf.loopBoundsDesc}</p>
+
+        <fieldset className="wb-fields wb-fields-two" disabled={busy}>
           <label>
-            <span>Profile name</span>
-            <input value={profileName} onChange={(e) => setProfileName(e.target.value)} />
-          </label>
-          <label>
-            <span>Core clock (Hz)</span>
+            <span>{m.elf.defaultLoopBoundLabel}</span>
             <input
               type="number"
-              min={1000}
-              value={coreHz}
-              onChange={(e) => setCoreHz(Number(e.target.value) || 168_000_000)}
+              min={1}
+              value={setup.defaultLoopBound}
+              onChange={(e) =>
+                patch({ defaultLoopBound: Math.max(1, Number(e.target.value) || 1) })
+              }
             />
           </label>
-          <label>
-            <span>Branch predictor</span>
-            <select value={branchModel} onChange={(e) => setBranchModel(e.target.value)}>
-              <option value="none">Disabled</option>
-              <option value="btfn">BTFN (backward-taken)</option>
-              <option value="bimodal">2-bit bimodal</option>
-              <option value="static-not-taken">Static not-taken</option>
-              <option value="static-taken">Static taken</option>
-            </select>
-          </label>
-          {branchModel !== "none" && (
-            <label>
-              <span>Mispredict penalty (cycles)</span>
+          <label className="tm-check-field">
+            <span>
+              {m.elf.nontermLoopLabel} <TermHelp term="root_status" />
+            </span>
+            <span className="tm-inline-toggle">
               <input
-                type="number"
-                min={1}
-                value={branchPenalty}
-                onChange={(e) => setBranchPenalty(Number(e.target.value) || 3)}
+                type="checkbox"
+                checked={setup.boundNonterminating}
+                onChange={(e) => patch({ boundNonterminating: e.target.checked })}
               />
-            </label>
-          )}
+              <span>{m.elf.nontermLoopToggle}</span>
+            </span>
+          </label>
         </fieldset>
 
-        <div className="tm-check-row" style={{ marginBottom: 12 }}>
-          <label>
-            <input
-              type="checkbox"
-              checked={enablePipeline}
-              onChange={(e) => setEnablePipeline(e.target.checked)}
-            />
-            <span>Cortex-M4 pipeline schedule</span>
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={enableIcache}
-              onChange={(e) => setEnableIcache(e.target.checked)}
-            />
-            <span>LRU I-Cache ({icacheSize} B, {icachePenalty} cy miss)</span>
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={enableDcache}
-              onChange={(e) => setEnableDcache(e.target.checked)}
-            />
-            <span>LRU D-Cache ({dcacheSize} B, {dcachePenalty} cy miss)</span>
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={enableMulticore}
-              onChange={(e) => setEnableMulticore(e.target.checked)}
-            />
-            <span>Multicore access-budget interference</span>
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={enableWcet}
-              onChange={(e) => setEnableWcet(e.target.checked)}
-            />
-            <span>Enable [wcet] root bounds</span>
-          </label>
+        <div className="tm-toolbar" style={{ marginTop: 10 }}>
+          <input
+            className="mono"
+            placeholder={m.elf.loopAddrPlaceholder}
+            value={newLoopHeader}
+            disabled={busy}
+            onChange={(e) => setNewLoopHeader(e.target.value)}
+          />
+          <input
+            type="number"
+            min={1}
+            className="tm-small-num"
+            value={newLoopBound}
+            disabled={busy}
+            onChange={(e) => setNewLoopBound(Math.max(1, Number(e.target.value) || 1))}
+          />
+          <button
+            type="button"
+            className="wb-button"
+            disabled={busy || !newLoopHeader.trim()}
+            onClick={() => {
+              const hdr = newLoopHeader.trim();
+              const filtered = setup.loopBounds.filter((item) => item.header !== hdr);
+              patch({
+                enableWcet: true,
+                loopBounds: [...filtered, { header: hdr, bound: newLoopBound }],
+              });
+              setNewLoopHeader("");
+            }}
+          >
+            <Plus size={14} /> {m.elf.addLoopBoundBtn}
+          </button>
         </div>
 
-        {(enableIcache || enableDcache) && (
-          <fieldset className="wb-fields wb-fields-two" disabled={busy}>
-            {enableIcache && (
-              <>
-                <label>
-                  <span>I-Cache size (bytes)</span>
-                  <input
-                    type="number"
-                    step={1024}
-                    value={icacheSize}
-                    onChange={(e) => setIcacheSize(Number(e.target.value) || 16384)}
-                  />
-                </label>
-                <label>
-                  <span>I-Cache miss penalty (cy)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    value={icachePenalty}
-                    onChange={(e) => setIcachePenalty(Number(e.target.value) || 20)}
-                  />
-                </label>
-              </>
-            )}
-            {enableDcache && (
-              <>
-                <label>
-                  <span>D-Cache size (bytes)</span>
-                  <input
-                    type="number"
-                    step={1024}
-                    value={dcacheSize}
-                    onChange={(e) => setDcacheSize(Number(e.target.value) || 16384)}
-                  />
-                </label>
-                <label>
-                  <span>D-Cache miss penalty (cy)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    value={dcachePenalty}
-                    onChange={(e) => setDcachePenalty(Number(e.target.value) || 20)}
-                  />
-                </label>
-              </>
-            )}
-          </fieldset>
+        {setup.loopBounds.length > 0 && (
+          <div className="tm-edge-list" style={{ marginTop: 10 }}>
+            {setup.loopBounds.map((lb) => (
+              <span key={lb.header} className="tm-edge-pill mono">
+                {lb.header} -&gt; max {lb.bound}x
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`Remove ${lb.header}`}
+                  onClick={() =>
+                    patch({
+                      loopBounds: setup.loopBounds.filter((x) => x.header !== lb.header),
+                    })
+                  }
+                >
+                  <Trash2 size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
         )}
+      </section>
 
-        {enableMulticore && (
-          <fieldset className="wb-fields" disabled={busy}>
+      {/* Managed Microarchitecture & Memory Wait States */}
+      {setup.mode === "managed" && (
+        <section className="wb-panel">
+          <h2>{m.elf.microArchHeading}</h2>
+          <p className="wb-muted">{m.elf.microArchDesc}</p>
+
+          <div className="tm-check-row" style={{ marginBottom: 14 }}>
             <label>
-              <span>Total cores</span>
               <input
-                type="number"
-                min={2}
-                value={mcCores}
-                onChange={(e) => setMcCores(Math.max(2, Number(e.target.value) || 2))}
+                type="checkbox"
+                disabled={busy}
+                checked={setup.enableWcet}
+                onChange={(e) => patch({ enableWcet: e.target.checked })}
               />
+              <span>{m.elf.enableWcetToggle}</span>
+              <TermHelp term="wcet" />
             </label>
-            <label>
-              <span>Analyzed core_id</span>
-              <input
-                type="number"
-                min={0}
-                value={mcCoreId}
-                onChange={(e) => setMcCoreId(Math.max(0, Number(e.target.value) || 0))}
-              />
-            </label>
-            <label>
-              <span>Fetch / Read / Write interference (cy)</span>
-              <div className="tm-segment-inputs">
-                <input
-                  type="number"
-                  min={0}
-                  value={mcFetchCycles}
-                  onChange={(e) => setMcFetchCycles(Number(e.target.value) || 0)}
-                />
-                <input
-                  type="number"
-                  min={0}
-                  value={mcReadCycles}
-                  onChange={(e) => setMcReadCycles(Number(e.target.value) || 0)}
-                />
-                <input
-                  type="number"
-                  min={0}
-                  value={mcWriteCycles}
-                  onChange={(e) => setMcWriteCycles(Number(e.target.value) || 0)}
-                />
-              </div>
-            </label>
-          </fieldset>
-        )}
-
-        <h3 style={{ fontSize: 14, marginTop: 12 }}>Memory regions ([[memory]])</h3>
-        <div className="wb-table-scroll">
-          <table className="wb-table">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Kind</th>
-                <th>Start</th>
-                <th>Size</th>
-                <th>Exec</th>
-                <th>Fetch wait</th>
-                <th>Read wait</th>
-                <th>Write wait</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {regions.map((r, idx) => (
-                <tr key={idx}>
-                  <td>
-                    <input
-                      className="tm-cell-input mono"
-                      value={r.name}
-                      onChange={(e) =>
-                        setRegions((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, name: e.target.value } : item,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td>
-                    <select
-                      value={r.kind}
-                      onChange={(e) =>
-                        setRegions((prev) =>
-                          prev.map((item, i) =>
-                            i === idx
-                              ? { ...item, kind: e.target.value as MemoryRegionRow["kind"] }
-                              : item,
-                          ),
-                        )
-                      }
-                    >
-                      <option value="flash">flash</option>
-                      <option value="ram">ram</option>
-                      <option value="peripheral">peripheral</option>
-                    </select>
-                  </td>
-                  <td>
-                    <input
-                      className="tm-cell-input mono"
-                      value={r.start}
-                      onChange={(e) =>
-                        setRegions((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, start: e.target.value } : item,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td>
-                    <input
-                      className="tm-cell-input mono"
-                      value={r.size}
-                      onChange={(e) =>
-                        setRegions((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, size: e.target.value } : item,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="checkbox"
-                      checked={r.executable}
-                      onChange={(e) =>
-                        setRegions((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, executable: e.target.checked } : item,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="number"
-                      min={0}
-                      className="tm-small-num"
-                      value={r.fetchWait}
-                      onChange={(e) =>
-                        setRegions((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, fetchWait: Number(e.target.value) || 0 } : item,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="number"
-                      min={0}
-                      className="tm-small-num"
-                      value={r.readWait}
-                      onChange={(e) =>
-                        setRegions((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, readWait: Number(e.target.value) || 0 } : item,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="number"
-                      min={0}
-                      className="tm-small-num"
-                      value={r.writeWait}
-                      onChange={(e) =>
-                        setRegions((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, writeWait: Number(e.target.value) || 0 } : item,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td>
-                    <button
-                      type="button"
-                      className="wb-button wb-icon"
-                      onClick={() => setRegions((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <button
-          type="button"
-          className="wb-button wb-quiet"
-          onClick={() =>
-            setRegions((prev) => [
-              ...prev,
-              {
-                name: `region_${prev.length + 1}`,
-                kind: "ram",
-                start: "0x40000000",
-                size: "0x00010000",
-                executable: false,
-                fetchWait: 0,
-                readWait: 1,
-                writeWait: 1,
-              },
-            ])
-          }
-        >
-          <Plus size={13} /> Add memory region
-        </button>
-
-        {enableWcet && (
-          <div style={{ marginTop: 14 }}>
-            <h3 style={{ fontSize: 14 }}>WCET &amp; per-loop bounds ([wcet])</h3>
-            <fieldset className="wb-fields wb-fields-two" disabled={busy}>
+            {setup.cpu === "cortex-m4" && (
               <label>
-                <span>Default loop bound</span>
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={setup.enablePipeline}
+                  onChange={(e) => patch({ enablePipeline: e.target.checked })}
+                />
+                <span>{m.elf.enablePipelineToggle}</span>
+              </label>
+            )}
+            <label>
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={setup.enableIcache}
+                onChange={(e) => patch({ enableIcache: e.target.checked })}
+              />
+              <span>{m.elf.enableIcacheToggle}</span>
+              <TermHelp term="icache" />
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={setup.enableDcache}
+                onChange={(e) => patch({ enableDcache: e.target.checked })}
+              />
+              <span>{m.elf.enableDcacheToggle}</span>
+              <TermHelp term="dcache" />
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={setup.enableMulticore}
+                onChange={(e) => patch({ enableMulticore: e.target.checked })}
+              />
+              <span>{m.elf.enableMulticoreToggle}</span>
+              <TermHelp term="multicore_interference" />
+            </label>
+          </div>
+
+          <fieldset className="wb-fields wb-fields-two" disabled={busy}>
+            <label>
+              <span>
+                {m.elf.branchPredictorLabel} <TermHelp term="branch_prediction" />
+              </span>
+              <select
+                value={setup.branchModel}
+                onChange={(e) =>
+                  patch({ branchModel: e.target.value as HardwareSetupState["branchModel"] })
+                }
+              >
+                <option value="none">{m.elf.branchNone}</option>
+                <option value="btfn">{m.elf.branchBtfn}</option>
+                <option value="bimodal">{m.elf.branchBimodal}</option>
+                <option value="static-not-taken">{m.elf.branchStaticNt}</option>
+                <option value="static-taken">{m.elf.branchStaticT}</option>
+              </select>
+            </label>
+            {setup.branchModel !== "none" && (
+              <label>
+                <span>{m.elf.mispredictPenaltyLabel}</span>
                 <input
                   type="number"
                   min={1}
-                  value={defaultLoopBound}
-                  onChange={(e) => setDefaultLoopBound(Math.max(1, Number(e.target.value) || 1))}
+                  value={setup.branchPenalty}
+                  onChange={(e) => patch({ branchPenalty: Number(e.target.value) || 3 })}
                 />
               </label>
-              <label className="tm-check-field">
-                <span>Non-terminating loops</span>
-                <span className="tm-inline-toggle">
-                  <input
-                    type="checkbox"
-                    checked={boundNonterminating}
-                    onChange={(e) => setBoundNonterminating(e.target.checked)}
-                  />
-                  <span>Bound infinite task loops (marks result partial)</span>
-                </span>
-              </label>
-            </fieldset>
+            )}
 
-            {onLoopBoundsChange && (
+            {setup.enableIcache && (
               <>
-                <div className="tm-toolbar">
+                <label>
+                  <span>{m.elf.icacheSizeLabel}</span>
                   <input
-                    placeholder="Loop header block address, e.g. 0x08000100"
-                    value={newLoopHeader}
-                    onChange={(e) => setNewLoopHeader(e.target.value)}
+                    type="number"
+                    step={1024}
+                    min={256}
+                    value={setup.icacheSize}
+                    onChange={(e) => patch({ icacheSize: Number(e.target.value) || 16384 })}
                   />
+                </label>
+                <label>
+                  <span>{m.elf.icachePenaltyLabel}</span>
                   <input
                     type="number"
                     min={1}
-                    className="tm-small-num"
-                    value={newLoopBound}
-                    onChange={(e) => setNewLoopBound(Math.max(1, Number(e.target.value) || 1))}
+                    value={setup.icachePenalty}
+                    onChange={(e) => patch({ icachePenalty: Number(e.target.value) || 20 })}
                   />
-                  <button
-                    type="button"
-                    className="wb-button"
-                    disabled={!newLoopHeader.trim()}
-                    onClick={() => {
-                      const hdr = newLoopHeader.trim();
-                      const filtered = activeLoops.filter((item) => item.header !== hdr);
-                      onLoopBoundsChange([...filtered, { header: hdr, bound: newLoopBound }]);
-                      setNewLoopHeader("");
-                    }}
-                  >
-                    <Plus size={14} /> Add loop bound
-                  </button>
-                </div>
-                {activeLoops.length > 0 && (
-                  <div className="tm-edge-list" style={{ marginTop: 8 }}>
-                    {activeLoops.map((lb) => (
-                      <span key={lb.header} className="tm-edge-pill mono">
-                        {lb.header} -&gt; max {lb.bound}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onLoopBoundsChange(activeLoops.filter((x) => x.header !== lb.header))
-                          }
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
+                </label>
               </>
             )}
+
+            {setup.enableDcache && (
+              <>
+                <label>
+                  <span>{m.elf.dcacheSizeLabel}</span>
+                  <input
+                    type="number"
+                    step={1024}
+                    min={256}
+                    value={setup.dcacheSize}
+                    onChange={(e) => patch({ dcacheSize: Number(e.target.value) || 16384 })}
+                  />
+                </label>
+                <label>
+                  <span>{m.elf.dcachePenaltyLabel}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={setup.dcachePenalty}
+                    onChange={(e) => patch({ dcachePenalty: Number(e.target.value) || 20 })}
+                  />
+                </label>
+              </>
+            )}
+          </fieldset>
+
+          {setup.enableMulticore && (
+            <fieldset className="wb-fields" disabled={busy} style={{ marginTop: 10 }}>
+              <label>
+                <span>{m.elf.mcTotalCoresLabel}</span>
+                <input
+                  type="number"
+                  min={2}
+                  value={setup.mcCores}
+                  onChange={(e) => patch({ mcCores: Math.max(2, Number(e.target.value) || 2) })}
+                />
+              </label>
+              <label>
+                <span>{m.elf.mcCoreIdLabel}</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={setup.mcCoreId}
+                  onChange={(e) => patch({ mcCoreId: Math.max(0, Number(e.target.value) || 0) })}
+                />
+              </label>
+              <label>
+                <span>{m.elf.mcInterferenceLabel}</span>
+                <div className="tm-segment-inputs">
+                  <input
+                    type="number"
+                    min={0}
+                    value={setup.mcFetchCycles}
+                    onChange={(e) => patch({ mcFetchCycles: Number(e.target.value) || 0 })}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    value={setup.mcReadCycles}
+                    onChange={(e) => patch({ mcReadCycles: Number(e.target.value) || 0 })}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    value={setup.mcWriteCycles}
+                    onChange={(e) => patch({ mcWriteCycles: Number(e.target.value) || 0 })}
+                  />
+                </div>
+              </label>
+            </fieldset>
+          )}
+
+          <div style={{ marginTop: 18 }}>
+            <h3>
+              {m.elf.memoryMapHeading} <TermHelp term="wait_states" />
+            </h3>
+            <p className="wb-muted">{m.elf.memoryMapDesc}</p>
+            <div className="wb-table-scroll">
+              <table className="wb-table">
+                <thead>
+                  <tr>
+                    <th>{s.elfSub.memColName}</th>
+                    <th>{s.elfSub.memColKind}</th>
+                    <th>{s.elfSub.memColStart}</th>
+                    <th>{s.elfSub.memColSize}</th>
+                    <th>{s.elfSub.memColExec}</th>
+                    <th>{s.elfSub.memColFetchWait}</th>
+                    <th>{s.elfSub.memColReadWait}</th>
+                    <th>{s.elfSub.memColWriteWait}</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {setup.regions.map((r, idx) => (
+                    <tr key={idx}>
+                      <td>
+                        <input
+                          className="tm-cell-input mono"
+                          disabled={busy}
+                          value={r.name}
+                          onChange={(e) =>
+                            patch({
+                              regions: setup.regions.map((item, i) =>
+                                i === idx ? { ...item, name: e.target.value } : item,
+                              ),
+                            })
+                          }
+                        />
+                      </td>
+                      <td>
+                        <select
+                          disabled={busy}
+                          value={r.kind}
+                          onChange={(e) =>
+                            patch({
+                              regions: setup.regions.map((item, i) =>
+                                i === idx
+                                  ? { ...item, kind: e.target.value as MemoryRegionRow["kind"] }
+                                  : item,
+                              ),
+                            })
+                          }
+                        >
+                          <option value="flash">flash</option>
+                          <option value="ram">ram</option>
+                          <option value="peripheral">peripheral</option>
+                        </select>
+                      </td>
+                      <td>
+                        <input
+                          className="tm-cell-input mono"
+                          disabled={busy}
+                          value={r.start}
+                          onChange={(e) =>
+                            patch({
+                              regions: setup.regions.map((item, i) =>
+                                i === idx ? { ...item, start: e.target.value } : item,
+                              ),
+                            })
+                          }
+                        />
+                      </td>
+                      <td>
+                        <input
+                          className="tm-cell-input mono"
+                          disabled={busy}
+                          value={r.size}
+                          onChange={(e) =>
+                            patch({
+                              regions: setup.regions.map((item, i) =>
+                                i === idx ? { ...item, size: e.target.value } : item,
+                              ),
+                            })
+                          }
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="checkbox"
+                          disabled={busy}
+                          checked={r.executable}
+                          onChange={(e) =>
+                            patch({
+                              regions: setup.regions.map((item, i) =>
+                                i === idx ? { ...item, executable: e.target.checked } : item,
+                              ),
+                            })
+                          }
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          min={0}
+                          disabled={busy}
+                          className="tm-small-num"
+                          value={r.fetchWait}
+                          onChange={(e) =>
+                            patch({
+                              regions: setup.regions.map((item, i) =>
+                                i === idx
+                                  ? { ...item, fetchWait: Number(e.target.value) || 0 }
+                                  : item,
+                              ),
+                            })
+                          }
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          min={0}
+                          disabled={busy}
+                          className="tm-small-num"
+                          value={r.readWait}
+                          onChange={(e) =>
+                            patch({
+                              regions: setup.regions.map((item, i) =>
+                                i === idx
+                                  ? { ...item, readWait: Number(e.target.value) || 0 }
+                                  : item,
+                              ),
+                            })
+                          }
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          min={0}
+                          disabled={busy}
+                          className="tm-small-num"
+                          value={r.writeWait}
+                          onChange={(e) =>
+                            patch({
+                              regions: setup.regions.map((item, i) =>
+                                i === idx
+                                  ? { ...item, writeWait: Number(e.target.value) || 0 }
+                                  : item,
+                              ),
+                            })
+                          }
+                        />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="wb-button wb-icon"
+                          disabled={busy}
+                          onClick={() =>
+                            patch({ regions: setup.regions.filter((_, i) => i !== idx) })
+                          }
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <button
+              type="button"
+              className="wb-button wb-quiet"
+              disabled={busy}
+              onClick={() =>
+                patch({
+                  regions: [
+                    ...setup.regions,
+                    {
+                      name: `region_${setup.regions.length + 1}`,
+                      kind: "ram",
+                      start: "0x40000000",
+                      size: "0x00010000",
+                      executable: false,
+                      fetchWait: 0,
+                      readWait: 1,
+                      writeWait: 1,
+                    },
+                  ],
+                })
+              }
+            >
+              <Plus size={13} /> {m.elf.addMemoryRegionBtn}
+            </button>
           </div>
-        )}
+        </section>
+      )}
 
-        <div className="wb-actions" style={{ marginTop: 14 }}>
-          <button
-            type="button"
-            className="wb-button wb-primary"
-            disabled={busy}
-            onClick={() => void saveStructuredProfile()}
-          >
-            Save &amp; select generated TOML profile
-          </button>
-        </div>
-      </details>
-
-      {binary && (
+      {/* Instruction Timing Coverage & Overrides */}
+      {setup.mode === "managed" && (
         <details className="wb-panel wb-disclosure">
-          <summary>Instruction timing coverage and overrides</summary>
+          <summary>{m.elf.insnOverridesHeading}</summary>
           <InstructionTiming
             binary={binary}
-            boardProfile={options.board_profile ?? ""}
-            onProfileSaved={(path) => onOptionsChange({ ...options, board_profile: path })}
+            overrides={setup.instructionOverrides}
+            disabled={busy}
+            onOverridesChange={(next) => patch({ instructionOverrides: next })}
           />
         </details>
       )}
 
+      {/* Developer Pass Plan */}
       {passesText && (
         <details className="wb-panel wb-disclosure">
-          <summary>Active elf2tdg pass plan (--list-passes)</summary>
+          <summary>{m.elf.passPlanHeading}</summary>
           <pre className="wb-assumptions mono">{passesText}</pre>
         </details>
       )}
