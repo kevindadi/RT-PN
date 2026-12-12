@@ -215,7 +215,14 @@ function layoutCfg(
   return { nodes, edges: flowEdges };
 }
 
-function BlockInstructions({ block }: { block: BinaryCfgBlock }) {
+function BlockInstructions({
+  block,
+  onSetLoopBound,
+}: {
+  block: BinaryCfgBlock;
+  onSetLoopBound?: (headerAddress: string, bound: number) => void;
+}) {
+  const [boundDraft, setBoundDraft] = useState("16");
   return (
     <div className="cfg-instructions">
       <div className="cfg-inst-head">
@@ -224,6 +231,28 @@ function BlockInstructions({ block }: { block: BinaryCfgBlock }) {
           {block.terminator ?? "fallthrough"} | {cyclesLabel(block) || "no cycle data"} |{" "}
           {block.size ?? "?"} bytes
         </span>
+        {onSetLoopBound && block.address && (
+          <div className="tm-inline-toggle" style={{ marginTop: 6 }}>
+            <input
+              type="number"
+              min={1}
+              className="tm-small-num"
+              aria-label="Loop bound iterations"
+              value={boundDraft}
+              onChange={(e) => setBoundDraft(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn small accent"
+              onClick={() => {
+                const n = Math.max(1, Math.round(Number(boundDraft) || 1));
+                onSetLoopBound(block.address!, n);
+              }}
+            >
+              Set loop bound
+            </button>
+          </div>
+        )}
       </div>
       {Boolean(block.instructions?.length) ? (
         <table className="bin-table cfg-inst-table">
@@ -290,6 +319,7 @@ export function BinaryCfg({
   selector,
   highlightPath,
   onReload,
+  onSetLoopBound,
 }: {
   cfg: BinaryFunctionCfg | null;
   loading: boolean;
@@ -297,6 +327,7 @@ export function BinaryCfg({
   selector: string;
   highlightPath?: string[] | null;
   onReload: () => void;
+  onSetLoopBound?: (headerAddress: string, bound: number) => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<"graph" | "text" | "mmd">("graph");
@@ -435,7 +466,9 @@ export function BinaryCfg({
               <Controls showInteractive={false} />
             </ReactFlow>
           </div>
-          {selectedBlock && <BlockInstructions block={selectedBlock} />}
+          {selectedBlock && (
+            <BlockInstructions block={selectedBlock} onSetLoopBound={onSetLoopBound} />
+          )}
         </div>
       ) : activeView === "text" ? (
         <pre className="cfg-text">{cfgText(cfg)}</pre>

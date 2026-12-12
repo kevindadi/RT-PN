@@ -3,6 +3,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 
 import { writeTextFile } from "./api";
 import { buildReplayHtml, type ReplayExport } from "./replayExport";
+import type { ReplayWitness } from "./SchedulingResults";
 import type { StateGraph, TraceStep } from "./types";
 
 export interface ReplayTask {
@@ -174,9 +175,27 @@ function shortestPath(scg: StateGraph, targetPosition: number): ReplayStep[] | n
   });
 }
 
+function witnessToSteps(witness: ReplayWitness): ReplayStep[] {
+  let elapsed = 0;
+  return witness.steps.map((step, idx) => {
+    elapsed += Number(step.duration) || 0;
+    const tag = step.phase ? `${step.phase} · ` : "";
+    return {
+      state: `step ${idx + 1}`,
+      transition: `${tag}${step.transition} (+${step.duration})`,
+      marking: `[${witness.kind}${witness.cycleDuration !== undefined ? `, cycle=${witness.cycleDuration}` : ""}]`,
+      active: step.transition,
+      suspended: "",
+      elapsed: String(elapsed),
+    };
+  });
+}
+
 export function ScgReplay({
   scg,
   trace,
+  witnesses,
+  initialWitnessId,
   modelLabel,
   policy,
   tie,
@@ -185,13 +204,26 @@ export function ScgReplay({
 }: {
   scg: StateGraph;
   trace: TraceStep[] | null;
+  witnesses?: ReplayWitness[];
+  initialWitnessId?: string | null;
   modelLabel?: string;
   policy?: string;
   tie?: string;
   tasks?: ReplayTask[];
   onCompare?: () => void;
 }) {
-  const hasTrace = Boolean(trace && trace.length > 0);
+  const hasDeadlockTrace = Boolean(trace && trace.length > 0);
+  const allWitnesses = witnesses ?? [];
+  const defaultModeId =
+    initialWitnessId && allWitnesses.some((w) => w.id === initialWitnessId)
+      ? initialWitnessId
+      : hasDeadlockTrace
+        ? "__deadlock__"
+        : scg.valid
+          ? "__scg__"
+          : (allWitnesses[0]?.id ?? "__scg__");
+
+  const [modeId, setModeId] = useState(defaultModeId);
   const [target, setTarget] = useState(Math.max(scg.nodes.length - 1, 0));
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -203,10 +235,26 @@ export function ScgReplay({
     setTarget(Math.max(scg.nodes.length - 1, 0));
   }, [scg]);
 
+  useEffect(() => {
+    if (initialWitnessId && allWitnesses.some((w) => w.id === initialWitnessId)) {
+      setModeId(initialWitnessId);
+    } else if (hasDeadlockTrace) {
+      setModeId("__deadlock__");
+    } else if (scg.valid) {
+      setModeId("__scg__");
+    } else if (allWitnesses.length > 0) {
+      setModeId(allWitnesses[0].id);
+    }
+  }, [initialWitnessId, hasDeadlockTrace, scg.valid, allWitnesses.length]);
+
+  const activeWitness = allWitnesses.find((w) => w.id === modeId);
+  const hasTrace = modeId === "__deadlock__" ? hasDeadlockTrace : Boolean(activeWitness);
+
   const steps = useMemo<ReplayStep[]>(() => {
-    if (hasTrace && trace) return traceToSteps(trace);
+    if (modeId === "__deadlock__" && hasDeadlockTrace && trace) return traceToSteps(trace);
+    if (activeWitness) return witnessToSteps(activeWitness);
     return shortestPath(scg, target) ?? [];
-  }, [hasTrace, scg, target, trace]);
+  }, [activeWitness, hasDeadlockTrace, modeId, scg, target, trace]);
 
   useEffect(() => {
     setIndex(0);
@@ -248,7 +296,11 @@ export function ScgReplay({
     model: modelLabel || "model",
     policy: policy || "unknown",
     tie: tie || "fifo",
-    mode: hasTrace ? "deadlock counterexample" : "shortest path",
+    mode: activeWitness
+      ? activeWitness.label
+      : hasDeadlockTrace && modeId === "__deadlock__"
+        ? "deadlock counterexample"
+        : "shortest path",
     generatedAt: new Date().toISOString(),
     stepCount: steps.length,
     steps: steps.map((step) => ({
@@ -299,7 +351,11 @@ export function ScgReplay({
         <h2 className="semantics-title">State-class evolution</h2>
         <div className="semantics-badges">
           <span className="sem-badge">
-            {hasTrace ? "deadlock counterexample" : "shortest path"}
+            {activeWitness
+              ? activeWitness.label
+              : hasDeadlockTrace && modeId === "__deadlock__"
+                ? "deadlock counterexample"
+                : "shortest path"}
           </span>
           <span className="sem-badge">{steps.length} transitions</span>
           <span className="sem-badge math">start {steps[0].state}</span>
@@ -380,7 +436,26 @@ export function ScgReplay({
           <option value={1}>1x</option>
           <option value={2}>2x</option>
         </select>
-        {!hasTrace && (
+        {(hasDeadlockTrace || allWitnesses.length > 0) && (
+          <select
+            className="replay-select"
+            value={modeId}
+            title="replay witness source"
+            onChange={(event) => {
+              setPlaying(false);
+              setModeId(event.target.value);
+            }}
+          >
+            {hasDeadlockTrace && <option value="__deadlock__">Deadlock counterexample</option>}
+            {allWitnesses.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.label}
+              </option>
+            ))}
+            {scg.valid && <option value="__scg__">SCG shortest path</option>}
+          </select>
+        )}
+        {modeId === "__scg__" && scg.valid && (
           <select
             className="replay-select"
             value={target}

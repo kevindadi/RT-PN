@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
+  CheckCircle2,
   ChevronDown,
   CircleHelp,
   Copy,
@@ -10,9 +11,13 @@ import {
   FolderOpen,
   Network,
   Play,
+  Plus,
+  Redo2,
   RefreshCw,
+  Sparkles,
   Square,
   Terminal,
+  Undo2,
   X,
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -24,16 +29,19 @@ import { save } from "@tauri-apps/plugin-dialog";
 
 import {
   allocateCores,
+  allocateSystemModel,
   analyzeElf,
   analyzeModel,
+  analyzeSystemModel,
   binaryFunction,
   binaryProfiles,
   cancelAnalysis,
   describeModel,
   engineHealth,
   exampleBase,
-  fillTimings,
-  pendingTimings,
+  modelDescribe,
+  modelImport,
+  modelValidate,
   pickElf,
   pickProject,
   pickSpecification,
@@ -46,11 +54,31 @@ import {
   writeTextFile,
 } from "./api";
 import { BinaryAnalysisView } from "./BinaryAnalysis";
-import { BinaryConfiguration } from "./BinaryConfiguration";
+import { BinaryConfiguration, type LoopBoundRow } from "./BinaryConfiguration";
 import { BinaryCfg } from "./BinaryCfg";
 import { BinaryCompare } from "./BinaryCompare";
 import { BinaryFunctions, BinaryOverview } from "./BinaryStages";
-import { SchedulingResults, schedulingMetrics, schedulingOutcome } from "./SchedulingResults";
+import { TaskMappingWizard } from "./binary/TaskMappingWizard";
+import { DependencyGraph } from "./editors/DependencyGraph";
+import { ProblemsPanel } from "./editors/ProblemsPanel";
+import { ResourceMatrix } from "./editors/ResourceMatrix";
+import { SourceView } from "./editors/SourceView";
+import { TaskInspector, type TaskRunMetric } from "./editors/TaskInspector";
+import { TaskTable } from "./editors/TaskTable";
+import {
+  createEmptySystemModel,
+  diffSystemModels,
+  type ModelDiagnostic,
+  type SystemModel,
+} from "./model/systemModel";
+import { useModelStore } from "./model/modelStore";
+import { mergeDiagnostics, validateModelLocal } from "./model/validate";
+import {
+  collectReplayWitnesses,
+  SchedulingResults,
+  schedulingMetrics,
+  schedulingOutcome,
+} from "./SchedulingResults";
 import { WorkbenchBrand, WorkbenchHome, WorkbenchNavigation, workspaceSections } from "./Workbench";
 import { WorkflowGuide } from "./Guide";
 import { CodeStage } from "./CodeStage";
@@ -62,41 +90,126 @@ import { stepsFor } from "./replayModel";
 import { SCHEDULING_POLICIES, SemanticsStage, policyById } from "./Semantics";
 import type {
   AllocationReport,
+  AnalysisOptions,
   AnalysisPayload,
+  BinaryFunctionCfg,
+  BinaryFunctionRow,
+  BinaryOptions,
+  BinaryProfile,
   ElfWorkflow,
   EngineHealth,
   Graph,
-  PendingMeasurement,
   ProjectFile,
   RunRecord,
   Stage,
   SweepEntry,
   TraceStep,
-  Workflow,
   WorkbenchDocs,
-  BinaryFunctionRow,
-  BinaryFunctionCfg,
-  BinaryOptions,
-  BinaryProfile,
+  Workflow,
   WorkspaceProject,
 } from "./types";
 
 const STAGES: Record<Stage, { label: string; title: string; subtitle: string; previewable?: boolean }> = {
-  source: { label: "Source", title: "Model source", subtitle: "Review the input to scheduling verification." },
-  dag: { label: "Task graph", title: "Task model", subtitle: "Review dependencies, priorities, core assignments, and timing." },
-  configuration: { label: "Configuration", title: "Run configuration", subtitle: "Settings for the next analysis." },
-  results: { label: "Summary", title: "Verification results", subtitle: "Review deadlocks, deadlines, and worst-case response times." },
-  ptpn: { label: "Petri net", title: "Priority timed Petri net", subtitle: "Inspect places, transitions, and arcs.", previewable: true },
-  semantics: { label: "Semantics", title: "Scheduling semantics", subtitle: "Inspect the policy rules and compare scheduling policies." },
-  state: { label: "State space", title: "State-class graph", subtitle: "Inspect the explored states and transitions.", previewable: true },
-  replay: { label: "Replay", title: "State-class replay", subtitle: "Step through the recorded transition path." },
-  timeline: { label: "Timing windows", title: "Response-time envelopes", subtitle: "Review the range of completion times by task." },
-  report: { label: "Report", title: "Analysis report", subtitle: "Read the analyzer output and assumptions." },
-  elf: { label: "Sections", title: "ELF layout", subtitle: "Inspect ELF segments, sections, and the loader view.", previewable: true },
-  overview: { label: "Overview", title: "Firmware overview", subtitle: "Inspect the image and the recovered program structure." },
-  functions: { label: "Functions", title: "Function index", subtitle: "Find a function by name or address and open its control flow." },
-  cfg: { label: "Control flow", title: "Control-flow evidence", subtitle: "Inspect basic blocks and their instructions.", previewable: true },
-  analysis: { label: "Timing", title: "Firmware timing results", subtitle: "Review static timing estimates and their hardware assumptions." },
+  tasks: {
+    label: "Tasks",
+    title: "Task & timing table",
+    subtitle: "Configure cores, priorities, periods, deadlines, locks, and execution segments.",
+  },
+  dependencies: {
+    label: "Dependencies",
+    title: "Task dependency graph",
+    subtitle: "Connect sequential, AND fork/join, and choice dependencies across tasks.",
+  },
+  resources: {
+    label: "Resources",
+    title: "Cores, locks & system settings",
+    subtitle: "Manage CPU cores, utilization lanes, allocation search, and lock ceilings.",
+  },
+  source: {
+    label: "Source I/O",
+    title: "RTSL / TDG JSON / DOT source",
+    subtitle: "Inspect, edit, or export textual representations of the task model.",
+  },
+  dag: {
+    label: "Analyzer DAG",
+    title: "Lowered task summary",
+    subtitle: "Review the lowered task graph text and Mermaid flowchart produced by the last verification run.",
+    previewable: true,
+  },
+  configuration: {
+    label: "Configuration",
+    title: "Run configuration",
+    subtitle: "Configure exploration budgets, hardware profiles, and WCET options.",
+  },
+  results: {
+    label: "Summary",
+    title: "Verification results",
+    subtitle: "Review deadlocks, deadlines, and worst-case response times.",
+  },
+  ptpn: {
+    label: "Petri net",
+    title: "Priority timed Petri net",
+    subtitle: "Inspect places, transitions, and arcs.",
+    previewable: true,
+  },
+  semantics: {
+    label: "Semantics",
+    title: "Scheduling semantics",
+    subtitle: "Inspect the policy rules and compare scheduling policies.",
+  },
+  state: {
+    label: "State space",
+    title: "State-class graph",
+    subtitle: "Inspect the explored states and transitions.",
+    previewable: true,
+  },
+  replay: {
+    label: "Replay",
+    title: "State-class replay",
+    subtitle: "Step through the recorded transition path.",
+  },
+  timeline: {
+    label: "Timing windows",
+    title: "Response-time envelopes",
+    subtitle: "Review the range of completion times by task.",
+  },
+  report: {
+    label: "Report",
+    title: "Analysis report",
+    subtitle: "Read the analyzer output and assumptions.",
+  },
+  elf: {
+    label: "Sections",
+    title: "ELF layout",
+    subtitle: "Inspect ELF segments, sections, and the loader view.",
+    previewable: true,
+  },
+  overview: {
+    label: "Overview",
+    title: "Firmware overview",
+    subtitle: "Inspect the image and the recovered program structure.",
+  },
+  functions: {
+    label: "Functions",
+    title: "Function index",
+    subtitle: "Find a function by name or address and open its control flow.",
+  },
+  cfg: {
+    label: "Control flow",
+    title: "Control-flow evidence",
+    subtitle: "Inspect basic blocks, instructions, and loop bounds.",
+    previewable: true,
+  },
+  analysis: {
+    label: "Timing",
+    title: "Firmware timing results",
+    subtitle: "Review static timing estimates and their hardware assumptions.",
+  },
+  mapping: {
+    label: "Task Bridge",
+    title: "ELF to PTPN task mapping",
+    subtitle: "Promote recovered execution roots and cycle bounds into an editable PTPN task model.",
+  },
 };
 
 type Tone = "muted" | "accent" | "good" | "warn" | "bad" | "violet";
@@ -129,10 +242,42 @@ interface Budget {
   maxMemoryMb: number;
 }
 
+interface SolverOptionsState {
+  reduction: string;
+  canonicalization: string;
+  extrapolation: boolean;
+  horizon: string;
+  stopOnMiss: boolean;
+  certifyPeriodic: boolean;
+  checkMaxSuspension: boolean;
+  maxSuspensionThreshold: string;
+  maxSuspensionTask: string;
+  recoveryCost: string;
+  focusedMode: "none" | "priority-wcrt" | "response-dominance";
+  focusedTask: string;
+}
+
+const DEFAULT_SOLVER_OPTIONS: SolverOptionsState = {
+  reduction: "none",
+  canonicalization: "equality",
+  extrapolation: false,
+  horizon: "",
+  stopOnMiss: false,
+  certifyPeriodic: false,
+  checkMaxSuspension: false,
+  maxSuspensionThreshold: "",
+  maxSuspensionTask: "",
+  recoveryCost: "",
+  focusedMode: "none",
+  focusedTask: "",
+};
+
 interface SchedulingConfiguration {
   budget: Budget;
   policy: string;
   tie: string;
+  solverOptions: SolverOptionsState;
+  modelVersion: number;
 }
 
 interface RunSnapshot {
@@ -149,9 +294,15 @@ interface RunSnapshot {
   budgets: Budget;
   elapsedMs: number;
   wcrt: Record<string, number>;
+  modelSnapshot: SystemModel | null;
 }
 
-function snapshotFrom(payload: AnalysisPayload, budgets: Budget, id: number): RunSnapshot {
+function snapshotFrom(
+  payload: AnalysisPayload,
+  budgets: Budget,
+  id: number,
+  modelSnapshot: SystemModel | null,
+): RunSnapshot {
   const metrics = schedulingMetrics(payload);
   const wcrt: Record<string, number> = {};
   for (const task of metrics.tasks ?? []) {
@@ -162,7 +313,7 @@ function snapshotFrom(payload: AnalysisPayload, budgets: Budget, id: number): Ru
   return {
     id,
     time: timestamp(),
-    file: fileName(payload.result.path),
+    file: modelSnapshot?.name || fileName(payload.result.path),
     ok: payload.result.ok,
     partial: payload.result.partial,
     canceled: payload.result.canceled,
@@ -173,6 +324,7 @@ function snapshotFrom(payload: AnalysisPayload, budgets: Budget, id: number): Ru
     budgets,
     elapsedMs: payload.result.elapsed_ms,
     wcrt,
+    modelSnapshot: modelSnapshot ? structuredClone(modelSnapshot) : null,
   };
 }
 
@@ -197,14 +349,17 @@ function buildMarkdownReport(
   policy: string,
   tie: string,
   sweep: SweepEntry[] = [],
+  model?: SystemModel | null,
 ): string {
   const result = payload.result;
   const metrics = result.metrics ?? {};
   const lines = [
-    `# RT-PN analysis report`,
+    "# RT-PN analysis report",
     "",
-    `- Model: \`${result.path}\``,
+    `- Model: \`${model?.name || result.path}\``,
+    `- Artifact: \`${result.path}\``,
     `- Workflow: ${result.workflow_label || "SPEC-FIRST"}`,
+    `- Time unit: ${model?.timeUnit ?? "ms"}`,
     `- Generated: ${new Date().toISOString()}`,
     `- Status: ${result.ok ? (result.partial ? "PARTIAL (resource budget reached)" : "OK") : "FAILED"}`,
     `- Exit code: ${result.exit_code ?? "-"}`,
@@ -262,14 +417,11 @@ function buildMarkdownReport(
   if (result.error) {
     lines.push("## Error", "", "```text", result.error, "```", "");
   }
-  const logTail = result.logs.slice(-80);
-  if (logTail.length > 0) {
-    lines.push("## Analyzer log tail", "", "```text", logTail.join("\n"), "```", "");
-  }
   return lines.join("\n");
 }
 
 function RunCompare({ a, b, onClose }: { a: RunSnapshot; b: RunSnapshot; onClose: () => void }) {
+  const modelDiffs = diffSystemModels(a.modelSnapshot, b.modelSnapshot);
   const rows: Array<{ label: string; before: string; after: string; regressed: boolean }> = [
     {
       label: "status",
@@ -320,9 +472,9 @@ function RunCompare({ a, b, onClose }: { a: RunSnapshot; b: RunSnapshot; onClose
       <div className="preview-window" onMouseDown={(event) => event.stopPropagation()}>
         <div className="preview-header">
           <div>
-            <div className="preview-eyebrow">RUN COMPARISON</div>
+            <div className="preview-eyebrow">RUN COMPARISON &amp; MODEL DIFF</div>
             <div className="preview-title">
-              {a.file} | #{a.id} to #{b.id}
+              {b.file} | #{a.id} to #{b.id}
             </div>
           </div>
           <div className="preview-footer-label">red = regression</div>
@@ -331,6 +483,16 @@ function RunCompare({ a, b, onClose }: { a: RunSnapshot; b: RunSnapshot; onClose
           </button>
         </div>
         <div className="preview-canvas" style={{ display: "block", overflow: "auto", padding: 18 }}>
+          {modelDiffs.length > 0 && (
+            <div style={{ marginBottom: 14, padding: 10, border: "1px solid #243649", borderRadius: 7 }}>
+              <div className="sem-eyebrow" style={{ marginBottom: 6 }}>MODEL CHANGES BETWEEN RUNS</div>
+              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "#9fd6ff" }}>
+                {modelDiffs.map((diff, idx) => (
+                  <li key={idx} className="mono">{diff}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
             <thead>
               <tr style={{ color: "#7c8ca8", textAlign: "left" }}>
@@ -405,25 +567,35 @@ function binaryDoc(stage: Stage, elf: ElfWorkflow | null | undefined): string {
 }
 
 function fileName(path: string | null | undefined): string {
-  if (!path) return "No file selected";
+  if (!path) return "Unsaved model";
   return path.split(/[\\/]/).pop() ?? path;
 }
 
 function engineTag(engine: { source: string; external_override: boolean }): string {
-  return engine.external_override ? `${engine.source.toUpperCase()}|EXTERNAL` : engine.source.toUpperCase();
+  return engine.external_override
+    ? `${engine.source.toUpperCase()}|EXTERNAL`
+    : engine.source.toUpperCase();
 }
 
 function isBinaryPath(path: string): boolean {
   return /\.(elf|out|axf)$/i.test(path);
 }
 
-function sameBinaryOptions(left: BinaryOptions, right: BinaryOptions): boolean {
-  return (left.cpu ?? "") === (right.cpu ?? "") &&
-    (left.freq ?? "") === (right.freq ?? "") &&
-    (left.board_profile ?? "") === (right.board_profile ?? "");
+function isRawPtpnPath(path: string | null | undefined): boolean {
+  return Boolean(path && /\.ptpn$/i.test(path));
 }
 
-/** Guard rails so a huge Mermaid/text layout never blocks the workbench. */
+function sameBinaryOptions(left: BinaryOptions, right: BinaryOptions): boolean {
+  return (
+    (left.cpu ?? "") === (right.cpu ?? "") &&
+    (left.freq ?? "") === (right.freq ?? "") &&
+    (left.board_profile ?? "") === (right.board_profile ?? "") &&
+    (left.path_analysis ?? "") === (right.path_analysis ?? "") &&
+    Boolean(left.require_safe) === Boolean(right.require_safe) &&
+    (left.flowfacts ?? []).join("|") === (right.flowfacts ?? []).join("|")
+  );
+}
+
 const ELF_PREVIEW_CHAR_LIMIT = 400_000;
 const ELF_TEXT_CHAR_LIMIT = 1_500_000;
 
@@ -432,18 +604,36 @@ function timestamp(): string {
 }
 
 export default function App() {
+  const {
+    model,
+    dirty: modelDirty,
+    version: modelVersion,
+    canUndo,
+    canRedo,
+    dispatch: dispatchModel,
+    loadModel,
+    clearModel,
+  } = useModelStore();
+
   const [workflow, setWorkflow] = useState<Workflow>("none");
   const [hub, setHub] = useState(true);
   const [analysis, setAnalysis] = useState<AnalysisPayload | null>(null);
   const [binary, setBinary] = useState<ElfWorkflow | null>(null);
   const [currentPath, setCurrentPath] = useState<string | null>(null);
-  const [activeStage, setActiveStage] = useState<Stage>("source");
-  const [source, setSource] = useState<{ path: string; text: string; error?: string } | null>(null);
+  const [rawPtpnSource, setRawPtpnSource] = useState<string>("");
+  const [activeStage, setActiveStage] = useState<Stage>("tasks");
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [engineDiagnostics, setEngineDiagnostics] = useState<ModelDiagnostic[]>([]);
+  const [computedPriorities, setComputedPriorities] = useState<Record<string, number>>({});
+
   const [showOutput, setShowOutput] = useState(false);
   const [homeComparison, setHomeComparison] = useState<Detail | null>(null);
   const [specRunConfig, setSpecRunConfig] = useState<SchedulingConfiguration | null>(null);
   const [binaryRunOptions, setBinaryRunOptions] = useState<BinaryOptions | null>(null);
   const [binaryUsesStoredRun, setBinaryUsesStoredRun] = useState(false);
+  const [loopBounds, setLoopBounds] = useState<LoopBoundRow[]>([]);
+
   const runningRef = useRef(false);
   const cfgRequest = useRef(0);
   const [busy, setBusy] = useState(false);
@@ -451,7 +641,7 @@ export default function App() {
   const [history, setHistory] = useState<RunRecord[]>([]);
   const [detail, setDetail] = useState<Detail>({
     title: "NO MODEL",
-    body: "Choose a workflow to begin. Text is the primary surface; graphs open only from PREVIEW.",
+    body: "Choose a workflow to begin.",
   });
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [imagePreview, setImagePreview] = useState<ImagePreviewState | null>(null);
@@ -472,14 +662,12 @@ export default function App() {
   const [liveElapsed, setLiveElapsed] = useState(0);
   const [snapshots, setSnapshots] = useState<RunSnapshot[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
-  const [pending, setPending] = useState<PendingMeasurement[]>([]);
-  const [pendingMessage, setPendingMessage] = useState("");
-  const [pendingInputs, setPendingInputs] = useState<Record<string, string>>({});
-  const [fillBusy, setFillBusy] = useState(false);
   const [allocation, setAllocation] = useState<AllocationReport | null>(null);
   const [allocateBusy, setAllocateBusy] = useState(false);
-  const [policy, setPolicy] = useState("fixed_prior_with_resume");
+  const [policyOverride, setPolicyOverride] = useState<string>("");
   const [tie, setTie] = useState("fifo");
+  const [solverOptions, setSolverOptions] = useState<SolverOptionsState>(DEFAULT_SOLVER_OPTIONS);
+  const [selectedWitnessId, setSelectedWitnessId] = useState<string | null>(null);
   const [describeText, setDescribeText] = useState("");
   const [describeBusy, setDescribeBusy] = useState(false);
   const [sweep, setSweep] = useState<SweepEntry[]>([]);
@@ -494,12 +682,6 @@ export default function App() {
   const [wcetPath, setWcetPath] = useState<string[] | null>(null);
   const [workspaceProjects, setWorkspaceProjects] = useState<WorkspaceProject[]>([]);
 
-  useEffect(() => {
-    void workspaceRecent(12)
-      .then(setWorkspaceProjects)
-      .catch(() => undefined);
-  }, [hub, workflow]);
-
   const [compareMode, setCompareMode] = useState(false);
   const [compareSelected, setCompareSelected] = useState<string[]>([]);
   const [compareLanes, setCompareLanes] = useState<CompareLane[]>([]);
@@ -511,36 +693,59 @@ export default function App() {
   const openPathRef = useRef<(path: string) => void>(() => undefined);
 
   const isBinary = workflow === "binary";
-  const section = workspaceSections(isBinary).find(({ stages }) =>
-    (stages as readonly Stage[]).includes(activeStage),
+  const isRawPtpn = !isBinary && isRawPtpnPath(currentPath) && !model;
+  const effectivePolicy = policyOverride || model?.policy || "fixed_prior_with_resume";
+
+  const localDiagnostics = useMemo(
+    () => (model ? validateModelLocal(model, effectivePolicy) : []),
+    [model, effectivePolicy],
   );
-  const relatedStages = section?.stages ?? [];
-  const activeSource = source?.path === currentPath ? source : null;
-  const doc = isBinary
-    ? binaryDoc(activeStage, binary)
-    : activeStage === "source"
-      ? activeSource?.text ?? ""
-      : stageDoc(activeStage, analysis?.docs);
-  const taskMetrics = schedulingMetrics(analysis).tasks ?? [];
-  const resultPolicy = policyById(specRunConfig?.policy ?? policy);
-  const optionsDirty = isBinary
-    ? binaryRunOptions !== null && !sameBinaryOptions(binaryRunOptions, binaryOptions)
-    : specRunConfig !== null && (
-      specRunConfig.budget.maxStates !== budget.maxStates ||
-      specRunConfig.budget.timeoutSecs !== budget.timeoutSecs ||
-      specRunConfig.budget.maxMemoryMb !== budget.maxMemoryMb ||
-      specRunConfig.policy !== policy || specRunConfig.tie !== tie
-    );
-  const operationBusy = busy || sweepBusy || compareBusy || allocateBusy || fillBusy;
+  const diagnostics = useMemo(
+    () => mergeDiagnostics(localDiagnostics, engineDiagnostics),
+    [localDiagnostics, engineDiagnostics],
+  );
+  const blockingErrorCount = useMemo(
+    () => diagnostics.filter((d) => d.severity === "error").length,
+    [diagnostics],
+  );
+  const hasCoreAny = Boolean(model?.tasks.some((t) => t.placement.allowed === "any"));
+
+  // Debounced engine-level validation
+  useEffect(() => {
+    if (isBinary || !model) {
+      setEngineDiagnostics([]);
+      return;
+    }
+    const handle = window.setTimeout(() => {
+      void modelValidate(model, effectivePolicy)
+        .then(setEngineDiagnostics)
+        .catch(() => undefined);
+    }, 350);
+    return () => window.clearTimeout(handle);
+  }, [isBinary, model, modelVersion, effectivePolicy]);
+
+  // Computed RM / DM priorities
+  useEffect(() => {
+    if (isBinary || !model || (effectivePolicy !== "rm" && effectivePolicy !== "dm")) {
+      setComputedPriorities({});
+      return;
+    }
+    const handle = window.setTimeout(() => {
+      void modelDescribe(model, effectivePolicy, tie)
+        .then((res) => {
+          setComputedPriorities(res.computedPriorities);
+          if (res.description) setDescribeText(res.description);
+        })
+        .catch(() => undefined);
+    }, 300);
+    return () => window.clearTimeout(handle);
+  }, [isBinary, model, modelVersion, effectivePolicy, tie]);
 
   useEffect(() => {
-    if (isBinary || !currentPath || activeStage !== "source") return;
-    let active = true;
-    void readTextFile(currentPath)
-      .then((text) => { if (active) setSource({ path: currentPath, text }); })
-      .catch((error) => { if (active) setSource({ path: currentPath, text: "", error: String(error) }); });
-    return () => { active = false; };
-  }, [isBinary, currentPath, activeStage]);
+    void workspaceRecent(12)
+      .then(setWorkspaceProjects)
+      .catch(() => undefined);
+  }, [hub, workflow]);
 
   useEffect(() => {
     if (workflow !== "binary") return;
@@ -589,7 +794,8 @@ export default function App() {
           window.setTimeout(() => openPathRef.current(path), 250);
         }
       })
-      .catch(() => undefined);  }, []);
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -600,11 +806,28 @@ export default function App() {
         setShowOutput(false);
         setGuideOpen(false);
         setHomeComparison(null);
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      const inEditable = Boolean(
+        target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable),
+      );
+      if (!inEditable && !isBinary && (event.ctrlKey || event.metaKey)) {
+        if (event.key.toLowerCase() === "z" && !event.shiftKey && canUndo) {
+          event.preventDefault();
+          dispatchModel({ type: "undo" });
+        } else if (
+          (event.key.toLowerCase() === "y" || (event.key.toLowerCase() === "z" && event.shiftKey)) &&
+          canRedo
+        ) {
+          event.preventDefault();
+          dispatchModel({ type: "redo" });
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [canUndo, canRedo, dispatchModel, isBinary]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -624,66 +847,118 @@ export default function App() {
   }, []);
 
   const setWindowTitle = (name: string) => {
-    getCurrentWindow().setTitle(`RT-PN  |  ${name}`).catch(() => undefined);
+    getCurrentWindow()
+      .setTitle(`RT-PN  |  ${name}`)
+      .catch(() => undefined);
   };
 
   const appendHistory = useCallback((verdict: string, detailText: string) => {
     setHistory((previous) =>
-      [{ time: timestamp(), verdict, detail: detailText }, ...previous].slice(0, 5),
+      [{ time: timestamp(), verdict, detail: detailText }, ...previous].slice(0, 8),
     );
   }, []);
 
-  const runSpec = useCallback(
-    async (path: string, newProject: boolean, override?: SchedulingConfiguration) => {
+  const runVerification = useCallback(
+    async (targetModel?: SystemModel | null, override?: Partial<SchedulingConfiguration>) => {
       if (runningRef.current) return;
+      const activeModel = targetModel ?? model;
+      if (!activeModel && !currentPath) return;
+
       runningRef.current = true;
-      const config = override ?? { budget, policy, tie };
+      const runPolicy = override?.policy ?? effectivePolicy;
+      const runTie = override?.tie ?? tie;
+      const runBudget = override?.budget ?? budget;
+
       cfgRequest.current += 1;
       setPreview(null);
       setImagePreview(null);
       setMermaidPreview(null);
       setHub(false);
       setWorkflow("spec");
-      setBinary(null);
-      setBinaryRunOptions(null);
-      if (newProject) {
-        setAnalysis(null);
-        setSpecRunConfig(null);
-        setHistory([]);
-        setSnapshots([]);
-        setShowOutput(false);
-      }
-      setCurrentPath(path);
       setActiveStage("results");
       setBusy(true);
       setError(null);
       setStatus({ text: "Verifying model", tone: "warn" });
-      setDetail({ title: "Verification in progress", body: path });
-      setWindowTitle(fileName(path));
+      setDetail({ title: "Verification in progress", body: activeModel?.name ?? currentPath ?? "" });
       setLiveLog([]);
       setLiveElapsed(0);
-      setPending([]);
-      setPendingMessage("");
-      setPendingInputs({});
-      setAllocation(null);
-      setDescribeText("");
-      setSweep([]);
-      setCompareMode(false);
-      setCompareLanes([]);
       runStartedRef.current = Date.now();
+
+      const horizonNum = Number(solverOptions.horizon);
+      const suspThreshNum = Number(solverOptions.maxSuspensionThreshold);
+      const recoveryNum = Number(solverOptions.recoveryCost);
+      const extraOptions: Partial<AnalysisOptions> = {
+        reduction: solverOptions.reduction || "none",
+        canonicalization: solverOptions.canonicalization || "equality",
+        extrapolation: solverOptions.extrapolation,
+        horizon:
+          solverOptions.horizon.trim() !== "" && Number.isFinite(horizonNum) && horizonNum > 0
+            ? Math.round(horizonNum)
+            : undefined,
+        stop_on_miss: solverOptions.stopOnMiss,
+        certify_periodic: solverOptions.certifyPeriodic,
+        check_max_suspension: solverOptions.checkMaxSuspension,
+        max_suspension_threshold:
+          solverOptions.checkMaxSuspension &&
+          solverOptions.maxSuspensionThreshold.trim() !== "" &&
+          Number.isFinite(suspThreshNum) &&
+          suspThreshNum >= 0
+            ? suspThreshNum
+            : undefined,
+        max_suspension_task:
+          solverOptions.checkMaxSuspension && solverOptions.maxSuspensionTask.trim()
+            ? solverOptions.maxSuspensionTask.trim()
+            : undefined,
+        recovery_cost:
+          solverOptions.recoveryCost.trim() !== "" && Number.isFinite(recoveryNum) && recoveryNum >= 0
+            ? Math.round(recoveryNum)
+            : undefined,
+        priority_wcrt_task:
+          solverOptions.focusedMode === "priority-wcrt" && solverOptions.focusedTask.trim()
+            ? solverOptions.focusedTask.trim()
+            : undefined,
+        response_dominance_task:
+          solverOptions.focusedMode === "response-dominance" && solverOptions.focusedTask.trim()
+            ? solverOptions.focusedTask.trim()
+            : undefined,
+      };
+
       try {
-        const payload = await analyzeModel(path, {
-          max_states: config.budget.maxStates,
-          timeout_secs: config.budget.timeoutSecs,
-          max_memory_mb: config.budget.maxMemoryMb,
-          policy: config.policy,
-          tie: config.tie,
-        });
+        const payload = activeModel
+          ? await analyzeSystemModel(activeModel, {
+              max_states: runBudget.maxStates,
+              timeout_secs: runBudget.timeoutSecs,
+              max_memory_mb: runBudget.maxMemoryMb,
+              policy: runPolicy,
+              tie: runTie,
+              ...extraOptions,
+            })
+          : await analyzeModel(currentPath!, {
+              max_states: runBudget.maxStates,
+              timeout_secs: runBudget.timeoutSecs,
+              max_memory_mb: runBudget.maxMemoryMb,
+              policy: runPolicy,
+              tie: runTie,
+              ...extraOptions,
+            });
+
         setAnalysis(payload);
-        setSpecRunConfig(config);
+        setSelectedWitnessId(null);
+        const recordedConfig: SchedulingConfiguration = {
+          budget: runBudget,
+          policy: runPolicy,
+          tie: runTie,
+          solverOptions,
+          modelVersion,
+        };
+        setSpecRunConfig(recordedConfig);
         setSnapshots((previous) =>
-          [...previous, snapshotFrom(payload, config.budget, snapshotIdRef.current++)].slice(-10),
+          [
+            ...previous,
+            snapshotFrom(payload, runBudget, snapshotIdRef.current++, activeModel ?? null),
+          ].slice(-10),
         );
+
         const { result } = payload;
         const { partial, deadlocks, certified } = schedulingOutcome(payload);
         let verdict: Status;
@@ -693,6 +968,7 @@ export default function App() {
           verdict = { text: "Deadlock found", tone: "bad" };
         } else if (partial) verdict = { text: "Exploration incomplete", tone: "warn" };
         else verdict = { text: "Verification complete", tone: "good" };
+
         setStatus(verdict);
         setDetail({
           title: verdict.text,
@@ -700,7 +976,10 @@ export default function App() {
             ? `${result.scg.nodes.length} state classes, ${result.scg.edges.length} transitions`
             : result.error,
         });
-        appendHistory(verdict.text, `${payload.docs.task_count} tasks, ${result.scg.nodes.length} state classes`);
+        appendHistory(
+          verdict.text,
+          `${payload.docs.task_count} tasks, ${result.scg.nodes.length} state classes`,
+        );
       } catch (reason) {
         setStatus({ text: "Verification failed", tone: "bad" });
         setError(String(reason));
@@ -711,22 +990,89 @@ export default function App() {
         setBusy(false);
       }
     },
-    [appendHistory, budget, policy, tie],
+    [appendHistory, budget, currentPath, effectivePolicy, model, modelVersion, solverOptions, tie],
   );
+
+  const loadSpecFromPath = useCallback(
+    async (path: string, autoVerify = false) => {
+      setError(null);
+      setHub(false);
+      setWorkflow("spec");
+      setCurrentPath(path);
+      setAnalysis(null);
+      setSpecRunConfig(null);
+      setHistory([]);
+      setSnapshots([]);
+      setAllocation(null);
+      setDescribeText("");
+      setSweep([]);
+      setCompareMode(false);
+      setCompareLanes([]);
+      setPolicyOverride("");
+      setWindowTitle(fileName(path));
+
+      if (isRawPtpnPath(path)) {
+        clearModel();
+        const text = await readTextFile(path);
+        setRawPtpnSource(text);
+        setActiveStage("source");
+        setStatus({ text: "PTPN net loaded", tone: "accent" });
+        if (autoVerify) await runVerification(null);
+        return;
+      }
+
+      const imported = await modelImport(path);
+      loadModel(imported, false);
+      setSelectedTaskId(imported.tasks[0]?.id ?? null);
+      setSelectedEdgeId(null);
+      setActiveStage("tasks");
+      setStatus({ text: `Loaded ${imported.tasks.length} tasks`, tone: "accent" });
+      setDetail({ title: "Task model loaded", body: path });
+      if (autoVerify) {
+        await runVerification(imported, { policy: imported.policy });
+      }
+    },
+    [clearModel, loadModel, runVerification],
+  );
+
+  const startNewModel = useCallback(() => {
+    const fresh = createEmptySystemModel("realtime_app");
+    loadModel(fresh, true);
+    setWorkflow("spec");
+    setHub(false);
+    setCurrentPath(null);
+    setAnalysis(null);
+    setSpecRunConfig(null);
+    setAllocation(null);
+    setPolicyOverride("");
+    setSelectedTaskId(fresh.tasks[0]?.id ?? null);
+    setSelectedEdgeId(null);
+    setActiveStage("tasks");
+    setStatus({ text: "Draft model ready", tone: "accent" });
+    setWindowTitle(fresh.name);
+  }, [loadModel]);
 
   const exportReport = useCallback(
     async (format: "md" | "json") => {
       if (!analysis || !specRunConfig) return;
-      const { budget, policy, tie } = specRunConfig;
+      const { budget: b, policy: p, tie: t } = specRunConfig;
       const contents =
         format === "md"
-          ? buildMarkdownReport(analysis, budget, policy, tie, sweep)
+          ? buildMarkdownReport(analysis, b, p, t, sweep, model)
           : JSON.stringify(
-              { budgets: budget, policy, tie, sweep, result: analysis.result, docs: analysis.docs },
+              {
+                model,
+                budgets: b,
+                policy: p,
+                tie: t,
+                sweep,
+                result: analysis.result,
+                docs: analysis.docs,
+              },
               null,
               2,
             );
-      const stem = fileName(analysis.result.path).replace(/\.[^.]+$/, "");
+      const stem = (model?.name || fileName(analysis.result.path)).replace(/\.[^.]+$/, "");
       try {
         const target = await save({
           defaultPath: `${stem}-report.${format}`,
@@ -739,20 +1085,25 @@ export default function App() {
         setError(String(reason));
       }
     },
-    [analysis, specRunConfig, sweep],
+    [analysis, model, specRunConfig, sweep],
   );
 
   const refreshDescription = useCallback(async () => {
-    if (!currentPath) return;
     setDescribeBusy(true);
     try {
-      setDescribeText(await describeModel(currentPath, specRunConfig?.policy ?? policy, specRunConfig?.tie ?? tie));
+      if (model) {
+        const res = await modelDescribe(model, effectivePolicy, tie);
+        setDescribeText(res.description);
+        setComputedPriorities(res.computedPriorities);
+      } else if (currentPath) {
+        setDescribeText(await describeModel(currentPath, effectivePolicy, tie));
+      }
     } catch (reason) {
       setError(String(reason));
     } finally {
       setDescribeBusy(false);
     }
-  }, [currentPath, policy, specRunConfig, tie]);
+  }, [currentPath, effectivePolicy, model, tie]);
 
   const toggleComparePolicy = (id: string) => {
     setCompareSelected((previous) =>
@@ -762,14 +1113,14 @@ export default function App() {
 
   const openPolicyCompare = () => {
     setCompareSelected(
-      Array.from(new Set([policy, "fixed_prior_with_resume", "pcp", "pip"])),
+      Array.from(new Set([effectivePolicy, "fixed_prior_with_resume", "pcp", "pip"])),
     );
     setCompareMode(true);
   };
 
   const runPolicyComparison = useCallback(async () => {
-    if (!currentPath || isBinary || compareBusy) return;
-    const policies = compareSelected.length > 0 ? compareSelected : [policy];
+    if ((!model && !currentPath) || isBinary || compareBusy) return;
+    const policies = compareSelected.length > 0 ? compareSelected : [effectivePolicy];
     const maxStates = Math.min(budget.maxStates, 5_000);
     const timeoutSecs = Math.min(budget.timeoutSecs || 20, 20);
     setCompareBusy(true);
@@ -788,16 +1139,24 @@ export default function App() {
         steps: [],
       };
       try {
-        const payload = await analyzeModel(currentPath, {
-          max_states: maxStates,
-          timeout_secs: timeoutSecs,
-          max_memory_mb: budget.maxMemoryMb,
-          policy: id,
-          tie,
-        });
+        const payload = model
+          ? await analyzeSystemModel(model, {
+              max_states: maxStates,
+              timeout_secs: timeoutSecs,
+              max_memory_mb: budget.maxMemoryMb,
+              policy: id,
+              tie,
+            })
+          : await analyzeModel(currentPath!, {
+              max_states: maxStates,
+              timeout_secs: timeoutSecs,
+              max_memory_mb: budget.maxMemoryMb,
+              policy: id,
+              tie,
+            });
         const steps = stepsFor(payload.result.scg, payload.deadlock_trace);
         const deadlock = Boolean(payload.deadlock_trace?.length);
-        const status = !payload.result.ok
+        const laneStatus = !payload.result.ok
           ? "ERROR"
           : deadlock
             ? "DEADLOCK"
@@ -806,7 +1165,7 @@ export default function App() {
               : "PATH";
         lane = {
           ...lane,
-          status,
+          status: laneStatus,
           mode: deadlock ? "deadlock counterexample" : "shortest path",
           steps,
           error: payload.result.ok ? "" : payload.result.error,
@@ -820,22 +1179,23 @@ export default function App() {
     setCompareProgress({ done: policies.length, total: policies.length });
     setCompareBusy(false);
   }, [
-    compareBusy,
-    compareSelected,
-    currentPath,
-    isBinary,
     budget.maxMemoryMb,
     budget.maxStates,
     budget.timeoutSecs,
+    compareBusy,
+    compareSelected,
+    currentPath,
+    effectivePolicy,
+    isBinary,
+    model,
     tie,
-    policy,
   ]);
 
   const sweepMaxStates = Math.min(budget.maxStates, 8_000);
   const sweepTimeoutSecs = Math.min(budget.timeoutSecs || 30, 30);
 
   const runSweep = useCallback(async () => {
-    if (!currentPath || isBinary || sweepBusy) return;
+    if ((!model && !currentPath) || isBinary || sweepBusy) return;
     setSweepBusy(true);
     setSweep([]);
     setError(null);
@@ -856,20 +1216,28 @@ export default function App() {
         error: "",
       };
       try {
-        const payload = await analyzeModel(currentPath, {
-          max_states: sweepMaxStates,
-          timeout_secs: sweepTimeoutSecs,
-          max_memory_mb: budget.maxMemoryMb,
-          policy: candidate.id,
-          tie,
-        });
+        const payload = model
+          ? await analyzeSystemModel(model, {
+              max_states: sweepMaxStates,
+              timeout_secs: sweepTimeoutSecs,
+              max_memory_mb: budget.maxMemoryMb,
+              policy: candidate.id,
+              tie,
+            })
+          : await analyzeModel(currentPath!, {
+              max_states: sweepMaxStates,
+              timeout_secs: sweepTimeoutSecs,
+              max_memory_mb: budget.maxMemoryMb,
+              policy: candidate.id,
+              tie,
+            });
         const result = payload.result;
         const metrics = schedulingMetrics(payload);
         const deadlocks = metrics.deadlock_states?.length ?? 0;
         const wcrts = (metrics.tasks ?? [])
           .map((task) => task.wcrt)
           .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
-        const status = !result.ok
+        const rowStatus = !result.ok
           ? "ERROR"
           : result.partial || result.timed_out
             ? "PARTIAL"
@@ -880,7 +1248,7 @@ export default function App() {
                 : "OK";
         entry = {
           ...entry,
-          status,
+          status: rowStatus,
           ok: result.ok,
           schedulable: metrics.schedulable ?? null,
           states: result.scg?.nodes?.length ?? 0,
@@ -898,10 +1266,24 @@ export default function App() {
     }
     setSweepProgress({ done: SCHEDULING_POLICIES.length, total: SCHEDULING_POLICIES.length });
     setSweepBusy(false);
-  }, [currentPath, isBinary, budget.maxMemoryMb, tie, sweepBusy, sweepMaxStates, sweepTimeoutSecs]);
+  }, [
+    budget.maxMemoryMb,
+    currentPath,
+    isBinary,
+    model,
+    sweepBusy,
+    sweepMaxStates,
+    sweepTimeoutSecs,
+    tie,
+  ]);
 
   const runBinary = useCallback(
-    async (path: string, newProject: boolean, overrideOptions?: BinaryOptions, reviewResults = !newProject) => {
+    async (
+      path: string,
+      newProject: boolean,
+      overrideOptions?: BinaryOptions,
+      reviewResults = !newProject,
+    ) => {
       if (runningRef.current) return;
       runningRef.current = true;
       const activeOptions = overrideOptions ?? binaryOptions;
@@ -912,8 +1294,6 @@ export default function App() {
       setMermaidPreview(null);
       setHub(false);
       setWorkflow("binary");
-      setAnalysis(null);
-      setSpecRunConfig(null);
       setCurrentPath(path);
       setActiveStage(reviewResults ? "analysis" : "overview");
       setBusy(true);
@@ -928,7 +1308,6 @@ export default function App() {
         setBinary(null);
         setBinaryRunOptions(null);
         setBinaryOptions(activeOptions);
-        setHistory([]);
         setShowOutput(false);
       }
       try {
@@ -945,14 +1324,13 @@ export default function App() {
         setStatus({ text: "Firmware ready", tone: "good" });
         setDetail({
           title: "Firmware ready",
-          body: `${payload.functions} functions, ${payload.blocks} basic blocks
-${payload.artifacts_dir}`,
+          body: `${payload.functions} functions, ${payload.blocks} basic blocks\n${payload.artifacts_dir}`,
         });
         appendHistory("Firmware ready", `${payload.functions} functions, ${payload.calls} calls`);
         void workspaceSaveProject(fileName(path), path, activeOptions, payload)
           .then(() => workspaceRecent(12))
           .then(setWorkspaceProjects)
-          .catch((error) => setError(`Could not save run history: ${String(error)}`));
+          .catch((err) => setError(`Could not save run history: ${String(err)}`));
       } catch (reason) {
         setStatus({ text: "Firmware analysis failed", tone: "bad" });
         setError(String(reason));
@@ -968,7 +1346,8 @@ ${payload.artifacts_dir}`,
 
   const loadFunctionCfg = useCallback(
     async (selector: string, highlight: string[] | null = null) => {
-      if (!currentPath || !selector || !binaryRunOptions) return;
+      const elfTarget = binary?.elf_path ?? currentPath;
+      if (!elfTarget || !selector || !binaryRunOptions) return;
       const request = ++cfgRequest.current;
       setWcetPath(highlight);
       setFunctionCfg(null);
@@ -981,16 +1360,16 @@ ${payload.artifacts_dir}`,
           ? binary?.artifacts.find((path) => path.endsWith(".cfg.json"))
           : undefined;
         if (useArtifact && !artifact) {
-          throw new Error("This run has no saved CFG artifact. Run timing analysis to rebuild the evidence.");
+          throw new Error(
+            "This run has no saved CFG artifact. Run timing analysis to rebuild the evidence.",
+          );
         }
-        const cfg = await binaryFunction(currentPath, selector, binaryRunOptions, artifact);
+        const cfg = await binaryFunction(elfTarget, selector, binaryRunOptions, artifact);
         if (cfgRequest.current !== request) return;
         setFunctionCfg(cfg);
         setDetail({
           title: "Function control flow",
-          body: `${cfg.name || selector}
-${cfg.address || "-"} | ${cfg.blocks.length} blocks
-${cfg.source?.file ?? "Source location unavailable"}`,
+          body: `${cfg.name || selector}\n${cfg.address || "-"} | ${cfg.blocks.length} blocks`,
         });
       } catch (reason) {
         if (cfgRequest.current === request) setCfgError(String(reason));
@@ -1007,7 +1386,7 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
   useEffect(() => {
     if (!isBinary || activeStage !== "cfg" || !binary || busy || cfgSelector || cfgLoading) return;
     const rootName = binary.roots
-      .map((root) => typeof root.name === "string" ? root.name : "")
+      .map((root) => (typeof root.name === "string" ? root.name : ""))
       .find(Boolean);
     const row = binary.function_rows[0];
     const selector = rootName || (row ? functionSelector(row) : "");
@@ -1018,89 +1397,23 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
     setStatus({ text: "CANCELING", tone: "warn" });
     try {
       await cancelAnalysis();
-    } catch (error) {
-      setError(String(error));
+    } catch (err) {
+      setError(String(err));
     }
   }, []);
 
-  const fillPending = useCallback(async () => {
-    if (!currentPath || pending.length === 0) return;
-    const values: Record<string, Array<[number, number]>> = {};
-    for (const measurement of pending) {
-      const numbers = (pendingInputs[measurement.task] ?? "")
-        .split(/[\s,;]+/)
-        .map((token) => Number(token))
-        .filter((value) => Number.isFinite(value));
-      if (numbers.length === 0 || numbers.length % 2 !== 0) {
-        setError(`Task ${measurement.task}: enter interval pairs, e.g. "1,2, 2,3, 1,2".`);
-        return;
-      }
-      const intervals: Array<[number, number]> = [];
-      for (let index = 0; index < numbers.length; index += 2) {
-        intervals.push([numbers[index], numbers[index + 1]]);
-      }
-      if (
-        measurement.expected_segments !== null &&
-        intervals.length !== measurement.expected_segments
-      ) {
-        setError(
-          `Task ${measurement.task}: expected ${measurement.expected_segments} intervals, got ${intervals.length}.`,
-        );
-        return;
-      }
-      values[measurement.task] = intervals;
-    }
-    try {
-      setFillBusy(true);
-      const filled = await fillTimings(currentPath, values);
-      setPending([]);
-      setFillBusy(false);
-      setDetail({
-        title: "TIMING FILLED",
-        body: `filled ${filled.filled} task(s) | ${filled.remaining_pending} pending remaining\n\n${filled.path}\n\nRe-analysing the patched source.`,
-      });
-      await runSpec(filled.path, false);
-    } catch (reason) {
-      setFillBusy(false);
-      setError(String(reason));
-    }
-  }, [currentPath, pending, pendingInputs, runSpec]);
-
-  const checkPending = useCallback(async () => {
-    if (!currentPath) return;
-    try {
-      const list = await pendingTimings(currentPath);
-      setPending(list);
-      setPendingMessage(list.length === 0 ? "No pending timing intervals found." : "");
-      setPendingInputs(
-        Object.fromEntries(list.map((measurement) => [measurement.task, ""])),
-      );
-      setDetail({
-        title: "PENDING TIMING",
-        body:
-          list.length === 0
-            ? "No pending `measured by llm` intervals in this model."
-            : list
-                .map(
-                  (measurement) =>
-                    `${measurement.task}  line ${measurement.line ?? "?"}  runs ${measurement.runs ?? "?"}  expected ${measurement.expected_segments ?? "?"} intervals`,
-                )
-                .join("\n"),
-      });
-    } catch (reason) {
-      setError(String(reason));
-    }
-  }, [currentPath]);
-
   const runAllocation = useCallback(async () => {
-    if (!currentPath || isBinary) return;
+    if ((!model && !currentPath) || isBinary) return;
     setAllocateBusy(true);
     setError(null);
     try {
-      const report = await allocateCores(currentPath, {
+      const opts = {
         max_candidates: 32,
         candidate_max_states: Math.min(budget.maxStates, 20000),
-      });
+      };
+      const report = model
+        ? await allocateSystemModel(model, opts)
+        : await allocateCores(currentPath!, opts);
       setAllocation(report);
       setDetail({ title: "CORE ALLOCATION", body: `report\n${report.path}` });
     } catch (reason) {
@@ -1108,100 +1421,150 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
     } finally {
       setAllocateBusy(false);
     }
-  }, [currentPath, isBinary, budget.maxStates]);
+  }, [budget.maxStates, currentPath, isBinary, model]);
 
   const saveProject = useCallback(async () => {
-    if (!currentPath) return;
     const project: ProjectFile = {
-      version: 1,
+      version: 2,
       workflow: workflow === "binary" ? "binary" : "spec",
-      modelPath: currentPath,
+      modelPath: currentPath ?? model?.origin.path ?? "",
+      model: model ?? undefined,
       stage: activeStage,
       budgets: budget,
-      policy,
+      policy: policyOverride || model?.policy,
       tie,
-      binaryOptions: isBinary ? binaryOptions : undefined,
+      solverOptions: {
+        reduction: solverOptions.reduction,
+        canonicalization: solverOptions.canonicalization,
+        extrapolation: solverOptions.extrapolation,
+        horizon: solverOptions.horizon ? Number(solverOptions.horizon) || undefined : undefined,
+        stop_on_miss: solverOptions.stopOnMiss,
+        certify_periodic: solverOptions.certifyPeriodic,
+        check_max_suspension: solverOptions.checkMaxSuspension,
+        max_suspension_threshold: solverOptions.maxSuspensionThreshold
+          ? Number(solverOptions.maxSuspensionThreshold)
+          : undefined,
+        max_suspension_task: solverOptions.maxSuspensionTask || undefined,
+        recovery_cost: solverOptions.recoveryCost ? Number(solverOptions.recoveryCost) : undefined,
+        priority_wcrt_task:
+          solverOptions.focusedMode === "priority-wcrt" ? solverOptions.focusedTask : undefined,
+        response_dominance_task:
+          solverOptions.focusedMode === "response-dominance" ? solverOptions.focusedTask : undefined,
+      },
+      binaryOptions: binaryRunOptions ?? binaryOptions,
       savedAt: new Date().toISOString(),
     };
     try {
       const target = await save({
-        defaultPath: "rt-pn-project.rtpn",
+        defaultPath: `${model?.name || "rt-pn-project"}.rtpn`,
         filters: [{ name: "RT-PN project", extensions: ["rtpn"] }],
       });
       if (!target) return;
       await writeTextFile(target, JSON.stringify(project, null, 2));
+      dispatchModel({ type: "mark_saved", path: target });
+      setStatus({ text: "Project saved", tone: "good" });
       setDetail({ title: "PROJECT SAVED", body: target });
     } catch (reason) {
       setError(String(reason));
     }
-  }, [currentPath, workflow, activeStage, budget, policy, tie, isBinary, binaryOptions]);
+  }, [
+    activeStage,
+    binaryOptions,
+    binaryRunOptions,
+    budget,
+    currentPath,
+    dispatchModel,
+    model,
+    policyOverride,
+    solverOptions,
+    tie,
+    workflow,
+  ]);
 
   const openProject = useCallback(async () => {
     try {
       const path = await pickProject();
       if (!path) return;
       const project = JSON.parse(await readTextFile(path)) as ProjectFile;
-      if (!project.modelPath) throw new Error("Project file has no model path.");
-      const config = {
-        budget: project.budgets ?? budget,
-        policy: project.policy ?? policy,
-        tie: project.tie ?? tie,
-      };
-      setBudget(config.budget);
-      setPolicy(config.policy);
-      setTie(config.tie);
-      const binary = project.workflow === "binary";
-      if (binary) await runBinary(project.modelPath, true, project.binaryOptions ?? {});
-      else await runSpec(project.modelPath, true, config);
-      if (workspaceSections(binary).some(({ stages }) => (stages as readonly Stage[]).includes(project.stage))) {
-        setActiveStage(project.stage);
+      if (project.budgets) setBudget(project.budgets);
+      if (project.tie) setTie(project.tie);
+      if (project.solverOptions) {
+        const so = project.solverOptions;
+        setSolverOptions({
+          reduction: so.reduction ?? "none",
+          canonicalization: so.canonicalization ?? "equality",
+          extrapolation: Boolean(so.extrapolation),
+          horizon: so.horizon !== undefined ? String(so.horizon) : "",
+          stopOnMiss: Boolean(so.stop_on_miss),
+          certifyPeriodic: Boolean(so.certify_periodic),
+          checkMaxSuspension: Boolean(so.check_max_suspension),
+          maxSuspensionThreshold:
+            so.max_suspension_threshold !== undefined ? String(so.max_suspension_threshold) : "",
+          maxSuspensionTask: so.max_suspension_task ?? "",
+          recoveryCost: so.recovery_cost !== undefined ? String(so.recovery_cost) : "",
+          focusedMode: so.priority_wcrt_task
+            ? "priority-wcrt"
+            : so.response_dominance_task
+              ? "response-dominance"
+              : "none",
+          focusedTask: so.priority_wcrt_task ?? so.response_dominance_task ?? "",
+        });
+      }
+
+      if (project.model) {
+        loadModel(project.model, false);
+        setSelectedTaskId(project.model.tasks[0]?.id ?? null);
+        setPolicyOverride(
+          project.policy && project.policy !== project.model.policy ? project.policy : "",
+        );
+      }
+
+      if (project.workflow === "binary" && project.modelPath) {
+        await runBinary(project.modelPath, true, project.binaryOptions ?? {});
+      } else if (project.model) {
+        setHub(false);
+        setWorkflow("spec");
+        setCurrentPath(project.modelPath || path);
+        setActiveStage(project.stage || "tasks");
+        setStatus({ text: "Project restored", tone: "good" });
+        setWindowTitle(project.model.name);
+      } else if (project.modelPath) {
+        await loadSpecFromPath(project.modelPath, true);
       }
     } catch (reason) {
       setError(String(reason));
     }
-  }, [budget, policy, tie, runBinary, runSpec]);
+  }, [loadModel, loadSpecFromPath, runBinary]);
 
   const openSpecDialog = useCallback(async () => {
     try {
       const path = await pickSpecification();
       if (!path || runningRef.current) return;
-      cfgRequest.current += 1;
-      setWorkflow("spec");
-      setHub(false);
-      setAnalysis(null);
-      setBinary(null);
-      setSpecRunConfig(null);
-      setBinaryRunOptions(null);
-      setCurrentPath(path);
-      setActiveStage("source");
-      setSource(null);
-      setHistory([]);
-      setSnapshots([]);
-      setPending([]);
-      setPendingMessage("");
-      setPendingInputs({});
-      setAllocation(null);
-      setDescribeText("");
-      setSweep([]);
-      setCompareMode(false);
-      setCompareLanes([]);
-      setLiveLog([]);
-      setShowOutput(false);
-      setError(null);
-      setStatus({ text: "Model loaded", tone: "accent" });
-      setDetail({ title: "Model loaded", body: path });
-      setWindowTitle(fileName(path));
-    } catch (error) {
-      setError(String(error));
+      if (path.toLowerCase().endsWith(".rtpn")) {
+        const project = JSON.parse(await readTextFile(path)) as ProjectFile;
+        if (project.model) {
+          loadModel(project.model, false);
+          setWorkflow("spec");
+          setHub(false);
+          setCurrentPath(path);
+          setSelectedTaskId(project.model.tasks[0]?.id ?? null);
+          setActiveStage("tasks");
+          setStatus({ text: "Project loaded", tone: "accent" });
+          return;
+        }
+      }
+      await loadSpecFromPath(path, false);
+    } catch (err) {
+      setError(String(err));
     }
-  }, []);
+  }, [loadModel, loadSpecFromPath]);
 
   const openBinaryDialog = useCallback(async () => {
     try {
       const path = await pickElf();
       if (path) await runBinary(path, true, {});
-    } catch (error) {
-      setError(String(error));
+    } catch (err) {
+      setError(String(err));
     }
   }, [runBinary]);
 
@@ -1210,16 +1573,12 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
       const restored = await workspaceOpenRun(id, runId);
       setWorkflow("binary");
       setHub(false);
-      setAnalysis(null);
       setBinary(restored.payload);
       setCurrentPath(restored.project.elf_path ?? null);
       const options = restored.project.options ?? {};
       setBinaryOptions(options);
       setBinaryRunOptions(options);
       setBinaryUsesStoredRun(true);
-      setSpecRunConfig(null);
-      setHistory([]);
-      setShowOutput(false);
       cfgRequest.current += 1;
       setCfgLoading(false);
       setActiveStage("analysis");
@@ -1229,12 +1588,6 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
       setWcetPath(null);
       setStatus({ text: "HISTORICAL RUN RESTORED", tone: "violet" });
       setWindowTitle(fileName(restored.project.elf_path ?? "project"));
-      setDetail({
-        title: "HISTORICAL RUN",
-        body:
-          `run ${runId}\n${restored.project.elf_path ?? ""}\n\n` +
-          "A stored run payload was loaded from the workspace - no re-analysis was run.",
-      });
     } catch (reason) {
       setError(String(reason));
     }
@@ -1273,8 +1626,7 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
       for (const name of names) {
         const cyclesA = rootA.get(name) ?? null;
         const cyclesB = rootB.get(name) ?? null;
-        const delta =
-          cyclesA !== null && cyclesB !== null ? cyclesB - cyclesA : null;
+        const delta = cyclesA !== null && cyclesB !== null ? cyclesB - cyclesA : null;
         lines.push(
           `  ${name}: ${cyclesA ?? "-"} -> ${cyclesB ?? "-"}` +
             (delta === null ? "" : ` (${delta > 0 ? "+" : ""}${delta.toFixed(1)} cy)`),
@@ -1291,16 +1643,12 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
       const restored = await workspaceOpenProject(id);
       setWorkflow("binary");
       setHub(false);
-      setAnalysis(null);
       setBinary(restored.payload);
       setCurrentPath(restored.project.elf_path ?? null);
       const options = restored.project.options ?? {};
       setBinaryOptions(options);
       setBinaryRunOptions(options);
       setBinaryUsesStoredRun(true);
-      setSpecRunConfig(null);
-      setHistory([]);
-      setShowOutput(false);
       cfgRequest.current += 1;
       setCfgLoading(false);
       setActiveStage("analysis");
@@ -1310,12 +1658,6 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
       setWcetPath(null);
       setStatus({ text: "PROJECT RESTORED", tone: "violet" });
       setWindowTitle(fileName(restored.project.elf_path ?? "project"));
-      setDetail({
-        title: "PROJECT RESTORED",
-        body:
-          `${restored.project.elf_path ?? ""}\n\n` +
-          "Cached text results loaded from the SQLite workspace - no re-analysis was run.",
-      });
     } catch (reason) {
       setError(String(reason));
     }
@@ -1323,30 +1665,28 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
 
   const openPath = useCallback(
     (path: string) => {
-      if (operationBusy) return;
+      if (busy) return;
       if (isBinaryPath(path)) {
         const newProject = path !== binary?.elf_path;
         void runBinary(path, newProject, newProject ? {} : undefined);
       } else {
-        void runSpec(path, workflow !== "spec" || path !== currentPath);
+        void loadSpecFromPath(path, false);
       }
     },
-    [binary?.elf_path, currentPath, operationBusy, runBinary, runSpec, workflow],
+    [binary?.elf_path, busy, loadSpecFromPath, runBinary],
   );
   openPathRef.current = openPath;
 
   const openModelExample = useCallback(async () => {
     try {
       const base = await exampleBase();
-      await runSpec(await join(base, "ptpn", "introduction", "locked.rtsl"), true, {
-        budget: { maxStates: 20_000, timeoutSecs: 120, maxMemoryMb: 2048 },
-        policy: "fixed_prior_with_resume",
-        tie: "fifo",
-      });
+      const sample = await join(base, "ptpn", "introduction", "demo-filled.rtsl");
+      await loadSpecFromPath(sample, true);
+      setActiveStage("tasks");
     } catch (reason) {
       setError(String(reason));
     }
-  }, [runSpec]);
+  }, [loadSpecFromPath]);
 
   const openElfExample = useCallback(async () => {
     try {
@@ -1357,7 +1697,13 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
         board_profile: profile,
       };
       await runBinary(
-        await join(base, "elf2tdg", "rust-concurrency", "artifacts", "rust-concurrency-analysis.elf"),
+        await join(
+          base,
+          "elf2tdg",
+          "rust-concurrency",
+          "artifacts",
+          "rust-concurrency-analysis.elf",
+        ),
         true,
         options,
         true,
@@ -1366,6 +1712,42 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
       setError(String(reason));
     }
   }, [runBinary]);
+
+  const section = workspaceSections(isBinary).find(({ stages }) =>
+    (stages as readonly Stage[]).includes(activeStage),
+  );
+  const relatedStages = section?.stages ?? [];
+  const doc = isBinary
+    ? binaryDoc(activeStage, binary)
+    : activeStage === "source" && isRawPtpn
+      ? rawPtpnSource
+      : stageDoc(activeStage, analysis?.docs);
+
+  const taskMetricsList = schedulingMetrics(analysis).tasks ?? [];
+  const runMetricsMap = useMemo(() => {
+    const map: Record<string, TaskRunMetric> = {};
+    for (const item of taskMetricsList) {
+      if (item.name) map[item.name] = item;
+    }
+    return map;
+  }, [taskMetricsList]);
+
+  const resultPolicy = policyById(specRunConfig?.policy ?? effectivePolicy);
+  const modelChangedSinceRun = Boolean(
+    !isBinary && specRunConfig !== null && specRunConfig.modelVersion !== modelVersion,
+  );
+  const optionsDirty = isBinary
+    ? binaryRunOptions !== null && !sameBinaryOptions(binaryRunOptions, binaryOptions)
+    : specRunConfig !== null &&
+      (specRunConfig.budget.maxStates !== budget.maxStates ||
+        specRunConfig.budget.timeoutSecs !== budget.timeoutSecs ||
+        specRunConfig.budget.maxMemoryMb !== budget.maxMemoryMb ||
+        specRunConfig.policy !== effectivePolicy ||
+        specRunConfig.tie !== tie ||
+        JSON.stringify(specRunConfig.solverOptions) !== JSON.stringify(solverOptions) ||
+        modelChangedSinceRun);
+
+  const operationBusy = busy || sweepBusy || compareBusy || allocateBusy;
 
   const copyStage = async () => {
     try {
@@ -1382,32 +1764,19 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
       if (!binary) return;
       if (activeStage === "elf") {
         const layout = binary.elf_mermaid ?? "";
-        const artifact = `${binary.artifacts_dir}\\${fileName(binary.elf_path).replace(/\.[^.]+$/, "")}.elf.mmd`;
         if (!layout) {
-          setDetail({
-            title: "ELF PREVIEW",
-            body: "No Mermaid layout was produced for this image.",
-          });
+          setDetail({ title: "ELF PREVIEW", body: "No Mermaid layout was produced." });
           return;
         }
         if (layout.length > ELF_PREVIEW_CHAR_LIMIT) {
           setShowOutput(true);
           setStatus({ text: "Preview too large", tone: "warn" });
-          setDetail({
-            title: "ELF PREVIEW TOO LARGE",
-            body:
-              `The Mermaid layout is ${(layout.length / 1024).toFixed(0)} KB, over the ` +
-              `${(ELF_PREVIEW_CHAR_LIMIT / 1024).toFixed(0)} KB preview limit.\n\n` +
-              `Open the artifact directly instead:\n${artifact}`,
-          });
           return;
         }
         setMermaidPreview({
           chart: layout,
           title: `${fileName(binary.elf_path)} | ELF LAYOUT`,
-          footer:
-            `Mermaid source ${(layout.length / 1024).toFixed(1)} KB ` +
-            `(limit ${(ELF_PREVIEW_CHAR_LIMIT / 1024).toFixed(0)} KB) | rendered locally`,
+          footer: `Mermaid source ${(layout.length / 1024).toFixed(1)} KB | rendered locally`,
         });
         return;
       }
@@ -1416,7 +1785,7 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
         setImagePreview({
           svg: binary.cfg_svg,
           title: "CFG PREVIEW",
-          footer: "Graphviz rendering from the elf2tdg DOT export",
+          footer: "Graphviz rendering from elf2tdg DOT export",
         });
         return;
       }
@@ -1424,48 +1793,90 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
         setPreview({
           graph: binary.cfg_graph,
           title: "CFG PREVIEW",
-          footer: "Interactive function-level graph (Graphviz was not found)",
+          footer: "Interactive function-level graph",
         });
       }
       return;
     }
+    if (activeStage === "dag") {
+      const mmd = analysis?.result.tdg_mermaid ?? "";
+      if (!mmd) return;
+      setMermaidPreview({
+        chart: mmd,
+        title: `${displayName || "TDG"} | MERMAID FLOWCHART`,
+        footer: "Deterministic TDG Mermaid export from ptpn analyze --export-tdg",
+      });
+      return;
+    }
     const graph =
-      activeStage === "ptpn" ? analysis?.ptpn_graph : activeStage === "state" ? analysis?.state_graph : null;
+      activeStage === "ptpn"
+        ? analysis?.ptpn_graph
+        : activeStage === "state"
+          ? analysis?.state_graph
+          : null;
     if (!graph) return;
     setPreview({
       graph,
       title: `${STAGES[activeStage].title} PREVIEW`,
       footer:
         activeStage === "ptpn"
-          ? "PTPN structure from the analyzer export"
-          : "State-class graph from the analyzer export",
+          ? "PTPN structure from analyzer export"
+          : "State-class graph from analyzer export",
     });
   };
 
-  const displayPath = binary?.elf_path ?? currentPath;
-  const displayName = fileName(displayPath);
+  const displayName = isBinary
+    ? fileName(binary?.elf_path ?? currentPath)
+    : model?.name || fileName(currentPath);
   const stage = STAGES[activeStage];
   const lastRun = isBinary
-    ? binaryRunOptions === null ? "" : [
-        binaryRunOptions.cpu || "Auto-detected CPU",
-        binaryRunOptions.freq,
-        binaryRunOptions.board_profile ? fileName(binaryRunOptions.board_profile) : "",
-      ].filter(Boolean).join(" / ")
-    : specRunConfig === null ? "" : [
-        resultPolicy.label,
-        `${specRunConfig.tie} tie rule`,
-        `${specRunConfig.budget.maxStates.toLocaleString("en-US")} state limit`,
-      ].join(" / ");
+    ? binaryRunOptions === null
+      ? ""
+      : [
+          binaryRunOptions.cpu || "Auto-detected CPU",
+          binaryRunOptions.freq,
+          binaryRunOptions.path_analysis,
+          binaryRunOptions.board_profile ? fileName(binaryRunOptions.board_profile) : "",
+        ]
+          .filter(Boolean)
+          .join(" / ")
+    : specRunConfig === null
+      ? ""
+      : [
+          resultPolicy.label,
+          `${specRunConfig.tie} tie rule`,
+          `${specRunConfig.budget.maxStates.toLocaleString("en-US")} state limit`,
+        ].join(" / ");
+
   const selectedProfile = profiles.find((profile) => profile.path === binaryOptions.board_profile);
-  const profileConflict = isBinary && Boolean(
-    selectedProfile?.cpu && binaryOptions.cpu && selectedProfile.cpu !== binaryOptions.cpu,
+  const profileConflict =
+    isBinary &&
+    Boolean(selectedProfile?.cpu && binaryOptions.cpu && selectedProfile.cpu !== binaryOptions.cpu);
+  const canRun = isBinary
+    ? Boolean(currentPath) && !operationBusy && !profileConflict
+    : Boolean(model || currentPath) && !operationBusy && blockingErrorCount === 0;
+
+  const selectedTask = useMemo(
+    () => model?.tasks.find((t) => t.id === selectedTaskId) ?? null,
+    [model, selectedTaskId],
   );
-  const canRun = Boolean(currentPath) && !operationBusy && !profileConflict;
-  const openInput = isBinary ? openBinaryDialog : openSpecDialog;
-  const openSample = isBinary ? openElfExample : openModelExample;
-  const onSelectFunction = (row: BinaryFunctionRow) => {
-    setActiveStage("cfg");
-    void loadFunctionCfg(functionSelector(row));
+  const selectedEdge = useMemo(
+    () => model?.edges.find((e) => e.id === selectedEdgeId) ?? null,
+    [model, selectedEdgeId],
+  );
+  const showTaskInspector =
+    !isBinary && Boolean(model) && (activeStage === "tasks" || activeStage === "dependencies");
+
+  const handleDiagnosticClick = (diag: ModelDiagnostic) => {
+    if (diag.field === "edges") {
+      setActiveStage("dependencies");
+      return;
+    }
+    if (diag.taskId) {
+      setSelectedTaskId(diag.taskId);
+      setSelectedEdgeId(null);
+      setActiveStage("tasks");
+    }
   };
 
   if (workflow === "none" || hub) {
@@ -1479,11 +1890,21 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
                 Resume workspace <ArrowRight size={15} />
               </button>
             )}
-            <button className="wb-button wb-quiet" onClick={() => void openProject()}><FolderOpen size={15} /> Open project</button>
-            <button className="wb-button wb-icon" onClick={() => setGuideOpen(true)} aria-label="Open workflow guide" title="Workflow guide"><CircleHelp size={19} /></button>
+            <button className="wb-button wb-quiet" onClick={() => void openProject()}>
+              <FolderOpen size={15} /> Open project
+            </button>
+            <button
+              className="wb-button wb-icon"
+              onClick={() => setGuideOpen(true)}
+              aria-label="Open workflow guide"
+              title="Workflow guide"
+            >
+              <CircleHelp size={19} />
+            </button>
           </div>
         </header>
         <WorkbenchHome
+          onNewModel={startNewModel}
           onOpenModel={() => void openSpecDialog()}
           onOpenFirmware={() => void openBinaryDialog()}
           onModelExample={() => void openModelExample()}
@@ -1501,26 +1922,55 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
                       title={project.elf_path}
                     >
                       <FileCode2 size={17} />
-                      <span><strong>{project.name}</strong><small>{project.arch || "ELF"} / {project.run_count ?? 0} runs</small></span>
+                      <span>
+                        <strong>{project.name}</strong>
+                        <small>
+                          {project.arch || "ELF"} / {project.run_count ?? 0} runs
+                        </small>
+                      </span>
                     </button>
                     <details className="wb-menu">
-                      <summary className="wb-button wb-quiet" aria-label={`History for ${project.name}`}>History <ChevronDown size={14} /></summary>
+                      <summary
+                        className="wb-button wb-quiet"
+                        aria-label={`History for ${project.name}`}
+                      >
+                        History <ChevronDown size={14} />
+                      </summary>
                       <div className="wb-menu-content">
-                        {project.last_runs?.map((run, index) => run.run_id && (
-                          <button key={run.run_id} onClick={() => void openWorkspaceRun(project.id, run.run_id!)}>
-                            {index === 0 ? "Latest" : "Run"} / {new Date(run.at * 1000).toLocaleString("en-US")}
-                          </button>
-                        ))}
-                        <button disabled={(project.last_runs?.length ?? 0) < 2} onClick={() => void compareProjectRuns(project)}>Compare last two runs</button>
-                        <button onClick={async () => {
-                          if (!window.confirm(`Remove cached analyses for "${project.name}"?`)) return;
-                          try {
-                            await workspaceDeleteProject(project.id);
-                            setWorkspaceProjects((previous) => previous.filter((item) => item.id !== project.id));
-                          } catch (reason) {
-                            setError(String(reason));
-                          }
-                        }}>Remove from history</button>
+                        {project.last_runs?.map(
+                          (run, index) =>
+                            run.run_id && (
+                              <button
+                                key={run.run_id}
+                                onClick={() => void openWorkspaceRun(project.id, run.run_id!)}
+                              >
+                                {index === 0 ? "Latest" : "Run"} /{" "}
+                                {new Date(run.at * 1000).toLocaleString("en-US")}
+                              </button>
+                            ),
+                        )}
+                        <button
+                          disabled={(project.last_runs?.length ?? 0) < 2}
+                          onClick={() => void compareProjectRuns(project)}
+                        >
+                          Compare last two runs
+                        </button>
+                        <button
+                          onClick={async () => {
+                            if (!window.confirm(`Remove cached analyses for "${project.name}"?`))
+                              return;
+                            try {
+                              await workspaceDeleteProject(project.id);
+                              setWorkspaceProjects((previous) =>
+                                previous.filter((item) => item.id !== project.id),
+                              );
+                            } catch (reason) {
+                              setError(String(reason));
+                            }
+                          }}
+                        >
+                          Remove from history
+                        </button>
                       </div>
                     </details>
                   </div>
@@ -1529,26 +1979,55 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
             </section>
           )}
           <footer className="home-footer">
-            <span title={cli?.path}><i className={cli ? "wb-engine-ready" : ""} /> PTPN {cli ? engineTag(cli) : "unavailable"}</span>
-            <span title={elf2tdg?.path}><i className={elf2tdg ? "wb-engine-ready" : ""} /> elf2tdg {elf2tdg ? engineTag(elf2tdg) : "unavailable"}</span>
+            <span title={cli?.path}>
+              <i className={cli ? "wb-engine-ready" : ""} /> PTPN{" "}
+              {cli ? engineTag(cli) : "unavailable"}
+            </span>
+            <span title={elf2tdg?.path}>
+              <i className={elf2tdg ? "wb-engine-ready" : ""} /> elf2tdg{" "}
+              {elf2tdg ? engineTag(elf2tdg) : "unavailable"}
+            </span>
           </footer>
         </WorkbenchHome>
         {homeComparison && (
           <div className="guide-overlay" onClick={() => setHomeComparison(null)}>
-            <section className="guide-dialog wb-comparison" role="dialog" aria-modal="true" aria-label={homeComparison.title} onClick={(event) => event.stopPropagation()}>
-              <div className="wb-panel-heading"><h2>{homeComparison.title}</h2><button className="wb-button wb-icon" aria-label="Close comparison" onClick={() => setHomeComparison(null)}><X size={18} /></button></div>
+            <section
+              className="guide-dialog wb-comparison"
+              role="dialog"
+              aria-modal="true"
+              aria-label={homeComparison.title}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="wb-panel-heading">
+                <h2>{homeComparison.title}</h2>
+                <button
+                  className="wb-button wb-icon"
+                  aria-label="Close comparison"
+                  onClick={() => setHomeComparison(null)}
+                >
+                  <X size={18} />
+                </button>
+              </div>
               <pre>{homeComparison.body}</pre>
             </section>
           </div>
         )}
         {guideOpen && <WorkflowGuide onClose={() => setGuideOpen(false)} />}
-        {error && <button className="toast" role="alert" onClick={() => setError(null)}>{error}</button>}
+        {error && (
+          <button className="toast" role="alert" onClick={() => setError(null)}>
+            {error}
+          </button>
+        )}
       </div>
     );
   }
 
   return (
-    <div className={`workbench-shell ${isBinary ? "workbench-firmware" : "workbench-model"}`}>
+    <div
+      className={`workbench-shell ${isBinary ? "workbench-firmware" : "workbench-model"} ${
+        showTaskInspector ? "workbench-with-inspector" : ""
+      }`}
+    >
       <header className="workbench-bar">
         <button
           className="wb-button wb-quiet wb-home-button"
@@ -1559,32 +2038,179 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
         >
           <ArrowLeft size={15} /> <WorkbenchBrand />
         </button>
-        <div className="wb-current-file" title={displayPath ?? undefined}>
-          <FileCode2 size={15} /> <span>{displayName}</span>
+        <div className="wb-current-file" title={currentPath ?? undefined}>
+          <FileCode2 size={15} />
+          <span>{displayName}</span>
+          {!isBinary && modelDirty && <em className="tm-unsaved-dot" title="Unsaved changes">*</em>}
         </div>
+
         <div className="wb-actions wb-toolbar">
+          {!isBinary && model && (
+            <>
+              <button
+                type="button"
+                className="wb-button wb-icon"
+                title="Undo (Ctrl+Z)"
+                aria-label="Undo"
+                disabled={!canUndo || operationBusy}
+                onClick={() => dispatchModel({ type: "undo" })}
+              >
+                <Undo2 size={15} />
+              </button>
+              <button
+                type="button"
+                className="wb-button wb-icon"
+                title="Redo (Ctrl+Y)"
+                aria-label="Redo"
+                disabled={!canRedo || operationBusy}
+                onClick={() => dispatchModel({ type: "redo" })}
+              >
+                <Redo2 size={15} />
+              </button>
+
+              <select
+                className="tm-bar-select"
+                aria-label="Scheduling policy"
+                disabled={operationBusy}
+                value={effectivePolicy}
+                onChange={(e) => {
+                  const nextPol = e.target.value;
+                  if (nextPol === model.policy) {
+                    setPolicyOverride("");
+                  } else {
+                    setPolicyOverride(nextPol);
+                  }
+                }}
+              >
+                {SCHEDULING_POLICIES.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.id === model.policy ? `Policy: ${item.label}` : `Override: ${item.label}`}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                className="tm-bar-select"
+                aria-label="Equal-priority tie rule"
+                disabled={operationBusy}
+                value={tie}
+                onChange={(e) => setTie(e.target.value)}
+              >
+                <option value="fifo">Tie: FIFO</option>
+                <option value="arbitrary">Tie: Arbitrary</option>
+              </select>
+
+              <button
+                type="button"
+                className="wb-button wb-quiet"
+                disabled={operationBusy}
+                onClick={() => {
+                  void modelValidate(model, effectivePolicy)
+                    .then((res) => {
+                      setEngineDiagnostics(res);
+                      const errs = mergeDiagnostics(localDiagnostics, res).filter(
+                        (d) => d.severity === "error",
+                      ).length;
+                      setStatus(
+                        errs > 0
+                          ? { text: `${errs} validation error(s)`, tone: "bad" }
+                          : { text: "Model valid", tone: "good" },
+                      );
+                    })
+                    .catch((err) => setError(String(err)));
+                }}
+              >
+                <CheckCircle2 size={14} /> Check
+              </button>
+            </>
+          )}
+
           <details className="wb-menu">
-            <summary className="wb-button wb-quiet">File <ChevronDown size={13} /></summary>
-            <div className="wb-menu-content" onClick={(event) => {
-              if (event.target instanceof Element && event.target.closest("button")) {
-                event.currentTarget.closest("details")?.removeAttribute("open");
-              }
-            }}>
-              <button disabled={operationBusy} onClick={() => void openInput()}>{isBinary ? "Open ELF" : "Open model"}</button>
-              <button disabled={operationBusy} onClick={() => void openSample()}>Open example</button>
-              <button disabled={operationBusy} onClick={() => void openProject()}>Open project</button>
-              <button disabled={!currentPath || operationBusy} onClick={() => void saveProject()}>Save project</button>
+            <summary className="wb-button wb-quiet">
+              File <ChevronDown size={13} />
+            </summary>
+            <div
+              className="wb-menu-content"
+              onClick={(event) => {
+                if (event.target instanceof Element && event.target.closest("button")) {
+                  event.currentTarget.closest("details")?.removeAttribute("open");
+                }
+              }}
+            >
+              <button disabled={operationBusy} onClick={startNewModel}>
+                <Plus size={13} /> New task model
+              </button>
+              <button
+                disabled={operationBusy}
+                onClick={() => void (isBinary ? openBinaryDialog() : openSpecDialog())}
+              >
+                {isBinary ? "Open ELF" : "Open model (RTSL/DOT/JSON)"}
+              </button>
+              <button
+                disabled={operationBusy}
+                onClick={() => void (isBinary ? openElfExample() : openModelExample())}
+              >
+                Open example
+              </button>
+              <button disabled={operationBusy} onClick={() => void openProject()}>
+                Open project (.rtpn)
+              </button>
+              <button
+                disabled={(!currentPath && !model) || operationBusy}
+                onClick={() => void saveProject()}
+              >
+                Save project (.rtpn)
+              </button>
             </div>
           </details>
-          <button className="wb-button wb-icon" aria-label="Open workflow guide" title="Workflow guide" onClick={() => setGuideOpen(true)}><CircleHelp size={18} /></button>
+
+          <button
+            className="wb-button wb-icon"
+            aria-label="Open workflow guide"
+            title="Workflow guide"
+            onClick={() => setGuideOpen(true)}
+          >
+            <CircleHelp size={18} />
+          </button>
+
           {busy && !isBinary ? (
-            <button className="wb-button" disabled={status.text === "CANCELING"} onClick={() => void cancelRun()}><Square size={14} /> Cancel run</button>
+            <button
+              className="wb-button"
+              disabled={status.text === "CANCELING"}
+              onClick={() => void cancelRun()}
+            >
+              <Square size={14} /> Cancel run
+            </button>
+          ) : !isBinary && hasCoreAny ? (
+            <button
+              className="wb-button wb-primary"
+              disabled={operationBusy}
+              onClick={() => {
+                setActiveStage("resources");
+                void runAllocation();
+              }}
+            >
+              <Sparkles size={15} /> Explore allocations
+            </button>
           ) : (
-            <button className="wb-button wb-primary" disabled={!canRun} title={profileConflict ? "Select the CPU required by the board profile" : undefined} onClick={() => {
-              if (!currentPath) return;
-              if (isBinary) void runBinary(currentPath, false);
-              else void runSpec(currentPath, false);
-            }}>
+            <button
+              className="wb-button wb-primary"
+              disabled={!canRun}
+              title={
+                profileConflict
+                  ? "Select the CPU required by the board profile"
+                  : !isBinary && blockingErrorCount > 0
+                    ? `Resolve ${blockingErrorCount} model error(s) before running`
+                    : undefined
+              }
+              onClick={() => {
+                if (isBinary) {
+                  if (currentPath) void runBinary(currentPath, false);
+                } else {
+                  void runVerification();
+                }
+              }}
+            >
               {busy ? <RefreshCw size={15} className="spin" /> : <Play size={15} />}
               {busy ? "Analyzing..." : isBinary ? "Run timing analysis" : "Run verification"}
             </button>
@@ -1592,7 +2218,32 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
         </div>
       </header>
 
-      <WorkbenchNavigation binary={isBinary} activeStage={activeStage} onStageChange={setActiveStage} />
+      <WorkbenchNavigation
+        binary={isBinary}
+        activeStage={activeStage}
+        counts={{
+          tasks: model?.tasks.length ?? 0,
+          edges: model?.edges.length ?? 0,
+          locks: model?.locks.length ?? 0,
+          cores: model?.cores ?? 1,
+          issues: diagnostics.length,
+          runs: snapshots.length,
+          hasFirmware: Boolean(binary),
+        }}
+        onStageChange={setActiveStage}
+        onSwitchToFirmware={() => {
+          if (binary) {
+            setWorkflow("binary");
+            setActiveStage("analysis");
+          }
+        }}
+        onSwitchToModel={() => {
+          if (model) {
+            setWorkflow("spec");
+            setActiveStage("tasks");
+          }
+        }}
+      />
 
       <main className="workbench-main">
         <div className="workbench-document">
@@ -1603,17 +2254,34 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
             </div>
             <div className="wb-actions">
               {activeStage === "cfg" && (
-                <button className="wb-button" disabled={!binary} onClick={() => setActiveStage("functions")}>Find function</button>
+                <button
+                  className="wb-button"
+                  disabled={!binary}
+                  onClick={() => setActiveStage("functions")}
+                >
+                  Find function
+                </button>
               )}
               {doc && activeStage !== "cfg" && (
-                <button className="wb-button wb-quiet" onClick={() => void copyStage()}><Copy size={14} /> Copy</button>
+                <button className="wb-button wb-quiet" onClick={() => void copyStage()}>
+                  <Copy size={14} /> Copy
+                </button>
               )}
-              {stage.previewable && (isBinary ? binary : analysis) && (
-                <button className="wb-button" onClick={openPreview}><Eye size={15} /> {activeStage === "cfg" ? "Program graph" : "Preview graph"}</button>
+              {stage.previewable &&
+                (isBinary
+                  ? Boolean(binary)
+                  : activeStage === "dag"
+                    ? Boolean(analysis?.result.tdg_mermaid)
+                    : Boolean(analysis)) && (
+                <button className="wb-button" onClick={openPreview}>
+                  <Eye size={15} /> {activeStage === "cfg" ? "Program graph" : "Preview graph"}
+                </button>
               )}
               {!isBinary && section?.label === "Results" && analysis && (
                 <details className="wb-menu">
-                  <summary className="wb-button">Export <ChevronDown size={13} /></summary>
+                  <summary className="wb-button">
+                    Export <ChevronDown size={13} />
+                  </summary>
                   <div className="wb-menu-content">
                     <button onClick={() => void exportReport("md")}>Markdown report</button>
                     <button onClick={() => void exportReport("json")}>JSON report</button>
@@ -1622,182 +2290,424 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
               )}
             </div>
           </header>
+
           {relatedStages.length > 1 && (
             <nav className="wb-subnav" aria-label={`${section?.label} views`}>
-              {relatedStages.map((item) => (
-                <button key={item} onClick={() => setActiveStage(item)} aria-current={item === activeStage ? "page" : undefined}>
-                  {STAGES[item].label}
-                </button>
-              ))}
+              {relatedStages
+                .filter((item) => !(isRawPtpn && (item === "tasks" || item === "dependencies" || item === "resources")))
+                .map((item) => (
+                  <button
+                    key={item}
+                    onClick={() => setActiveStage(item)}
+                    aria-current={item === activeStage ? "page" : undefined}
+                  >
+                    {STAGES[item].label}
+                  </button>
+                ))}
             </nav>
           )}
-          {(optionsDirty || (lastRun && (section?.label === "Results" || section?.label === "Evidence"))) && (
+
+          {(optionsDirty ||
+            (lastRun && (section?.label === "Results" || section?.label === "Evidence"))) && (
             <p className="wb-run-context">
-              {lastRun && <>Displayed run: <strong>{lastRun}</strong></>}
-              {optionsDirty && <span>Configuration changes apply to the next run.</span>}
+              {lastRun && (
+                <>
+                  Displayed run: <strong>{lastRun}</strong>
+                </>
+              )}
+              {modelChangedSinceRun ? (
+                <span>Task model was edited after this run; re-run verification to refresh results.</span>
+              ) : (
+                optionsDirty && <span>Configuration changes apply to the next run.</span>
+              )}
             </p>
           )}
-          {busy && (analysis || binary) && <p className="wb-run-context">A new run is in progress. The previous results remain visible below.</p>}
+
           <div className="wb-stage-content">
-            {activeStage === "configuration" ? (
+            {!isBinary && activeStage === "tasks" && model ? (
+              <TaskTable
+                model={model}
+                activePolicy={effectivePolicy}
+                selectedTaskId={selectedTaskId}
+                diagnostics={diagnostics}
+                computedPriorities={computedPriorities}
+                runMetrics={runMetricsMap}
+                disabled={operationBusy}
+                onSelectTask={(id) => {
+                  setSelectedEdgeId(null);
+                  setSelectedTaskId(id);
+                }}
+                onAddTask={() => dispatchModel({ type: "add_task" })}
+                onUpdateTask={(id, updater) =>
+                  dispatchModel({ type: "update_task", taskId: id, updater })
+                }
+                onBatchUpdateTasks={(ids, updater) =>
+                  dispatchModel({ type: "batch_update_tasks", taskIds: ids, updater })
+                }
+                onDeleteTasks={(ids) => {
+                  dispatchModel({ type: "delete_tasks", taskIds: ids });
+                  if (selectedTaskId && ids.includes(selectedTaskId)) {
+                    setSelectedTaskId(null);
+                  }
+                }}
+              />
+            ) : !isBinary && activeStage === "dependencies" && model ? (
+              <DependencyGraph
+                model={model}
+                activePolicy={effectivePolicy}
+                selectedTaskId={selectedTaskId}
+                selectedEdgeId={selectedEdgeId}
+                disabled={operationBusy}
+                onSelectTask={(id) => {
+                  setSelectedEdgeId(null);
+                  setSelectedTaskId(id);
+                }}
+                onSelectEdge={(edgeId) => {
+                  setSelectedTaskId(null);
+                  setSelectedEdgeId(edgeId);
+                }}
+                onUpdateTask={(id, updater) =>
+                  dispatchModel({ type: "update_task", taskId: id, updater })
+                }
+                onAddEdge={(edge) => dispatchModel({ type: "add_edge", edge })}
+                onDeleteEdge={(edgeId) => {
+                  dispatchModel({ type: "delete_edge", edgeId });
+                  if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
+                }}
+              />
+            ) : !isBinary && activeStage === "resources" && model ? (
+              <ResourceMatrix
+                model={model}
+                allocation={allocation}
+                allocateBusy={allocateBusy}
+                disabled={operationBusy}
+                onUpdateSystem={(patch) => dispatchModel({ type: "update_system", patch })}
+                onUpdateTask={(id, updater) =>
+                  dispatchModel({ type: "update_task", taskId: id, updater })
+                }
+                onUpsertLock={(lock) => dispatchModel({ type: "upsert_lock", lock })}
+                onDeleteLock={(lockId) => dispatchModel({ type: "delete_lock", lockId })}
+                onSelectTask={(id) => {
+                  setSelectedTaskId(id);
+                  setActiveStage("tasks");
+                }}
+                onRunAllocation={() => void runAllocation()}
+                onAdoptAllocation={(assignment) => {
+                  dispatchModel({ type: "apply_allocation", assignment });
+                  setStatus({ text: "Core allocation adopted", tone: "good" });
+                }}
+              />
+            ) : !isBinary && activeStage === "source" && model ? (
+              <SourceView
+                model={model}
+                modelVersion={modelVersion}
+                disabled={operationBusy}
+                onApplyModel={(next) => {
+                  loadModel(next, true);
+                  setSelectedTaskId(next.tasks[0]?.id ?? null);
+                  setStatus({ text: "Applied source edits", tone: "accent" });
+                }}
+              />
+            ) : activeStage === "configuration" ? (
               isBinary ? (
                 <BinaryConfiguration
                   binary={binary}
                   options={binaryOptions}
                   profiles={profiles}
                   busy={operationBusy}
+                  loopBounds={loopBounds}
+                  onLoopBoundsChange={setLoopBounds}
                   onOptionsChange={setBinaryOptions}
                   onReloadProfiles={() => {
-                    void binaryProfiles().then(setProfiles).catch((reason) => setError(String(reason)));
+                    void binaryProfiles()
+                      .then(setProfiles)
+                      .catch((reason) => setError(String(reason)));
                   }}
                 />
               ) : (
                 <div className="wb-document">
                   <section className="wb-panel">
-                    <h2>Scheduling policy</h2>
-                    <p className="wb-muted">Choose the scheduling and equal-priority rules used during exploration.</p>
-                    <fieldset className="wb-fields wb-fields-two" disabled={operationBusy}>
-                      <label>
-                        <span>Policy override</span>
-                        <select value={policy} onChange={(event) => setPolicy(event.target.value)}>
-                          {SCHEDULING_POLICIES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-                        </select>
-                      </label>
-                      <label>
-                        <span>Equal-priority tie rule</span>
-                        <select value={tie} onChange={(event) => setTie(event.target.value)}>
-                          <option value="fifo">First in, first out</option>
-                          <option value="arbitrary">Explore arbitrary order</option>
-                        </select>
-                      </label>
-                    </fieldset>
-                    <button className="wb-button wb-quiet" onClick={() => setActiveStage("semantics")}>View scheduling semantics <ArrowRight size={14} /></button>
-                  </section>
-                  <section className="wb-panel">
-                    <h2>Search limits</h2>
-                    <p className="wb-muted">Set a budget for state-space exploration. Enter zero to disable the time or memory limit.</p>
+                    <h2>Exploration budgets</h2>
+                    <p className="wb-muted">
+                      Set state-space, wall-clock, and memory limits passed to ptpn. Enter zero to disable time or memory bounds.
+                    </p>
                     <fieldset className="wb-fields" disabled={operationBusy}>
-                      {([
-                        ["State limit", "maxStates", 100, 1_000_000],
-                        ["Time limit (s)", "timeoutSecs", 0, 3_600],
-                        ["Memory limit (MB)", "maxMemoryMb", 0, 65_536],
-                      ] as const).map(([label, key, min, max]) => (
+                      {(
+                        [
+                          ["State limit", "maxStates", 100, 1_000_000],
+                          ["Time limit (s)", "timeoutSecs", 0, 3_600],
+                          ["Memory limit (MB)", "maxMemoryMb", 0, 65_536],
+                        ] as const
+                      ).map(([label, key, min, max]) => (
                         <label key={key}>
                           <span>{label}</span>
-                          <input type="number" min={min} max={max} value={budget[key]} onChange={(event) => {
-                            const value = Number(event.target.value);
-                            setBudget((previous) => ({ ...previous, [key]: value }));
-                          }} onBlur={() => {
-                            setBudget((previous) => {
-                              const value = previous[key];
-                              const nonzeroMinimum = key === "timeoutSecs" ? 5 : key === "maxMemoryMb" ? 64 : min;
-                              const next = min === 0 && value === 0 ? 0 : Math.max(nonzeroMinimum, Math.min(max, Math.round(value)));
-                              return next === value ? previous : { ...previous, [key]: next };
-                            });
-                          }} />
+                          <input
+                            type="number"
+                            min={min}
+                            max={max}
+                            value={budget[key]}
+                            onChange={(event) => {
+                              const value = Number(event.target.value);
+                              setBudget((previous) => ({ ...previous, [key]: value }));
+                            }}
+                            onBlur={() => {
+                              setBudget((previous) => {
+                                const value = previous[key];
+                                const nonzeroMinimum =
+                                  key === "timeoutSecs"
+                                    ? 5
+                                    : key === "maxMemoryMb"
+                                      ? 64
+                                      : min;
+                                const next =
+                                  min === 0 && value === 0
+                                    ? 0
+                                    : Math.max(nonzeroMinimum, Math.min(max, Math.round(value)));
+                                return next === value ? previous : { ...previous, [key]: next };
+                              });
+                            }}
+                          />
                         </label>
                       ))}
                     </fieldset>
                   </section>
-                  <details className="wb-panel wb-disclosure">
-                    <summary>Resolve pending timing</summary>
-                    <p className="wb-muted">Find RTSL tasks with pending timing intervals and fill them in a new source file.</p>
-                    <button className="wb-button" disabled={!currentPath || operationBusy} onClick={() => void checkPending()}>Check intervals</button>
-                    {pending.length === 0 && pendingMessage && <p className="wb-muted" role="status">{pendingMessage}</p>}
-                    {pending.length > 0 && (
-                      <>
-                        <fieldset className="wb-fields wb-fields-two" disabled={operationBusy}>
-                          {pending.map((entry) => (
-                            <label key={entry.task}>
-                              <span>{entry.task} / line {entry.line ?? "?"} / {entry.expected_segments ?? "?"} intervals</span>
-                              <input
-                                placeholder="min,max, min,max"
-                                value={pendingInputs[entry.task] ?? ""}
-                                onChange={(event) => setPendingInputs((previous) => ({ ...previous, [entry.task]: event.target.value }))}
-                              />
-                            </label>
-                          ))}
-                        </fieldset>
-                        <button className="wb-button" disabled={operationBusy} onClick={() => void fillPending()}>Fill and verify</button>
-                      </>
-                    )}
-                  </details>
-                  <details className="wb-panel wb-disclosure">
-                    <summary>Explore core allocations</summary>
-                    <p className="wb-muted">Search the allowed core assignments declared by the task model.</p>
-                    <button className="wb-button" disabled={!currentPath || operationBusy} onClick={() => void runAllocation()}>{allocateBusy ? "Searching..." : "Search allocations"}</button>
-              {allocation ? (
-                (() => {
-                  const report = allocation.report as Record<string, unknown>;
-                  const search = (report.search ?? {}) as Record<string, unknown>;
-                  const pareto = (report.pareto ?? []) as Array<Record<string, unknown>>;
-                  const best = report.best as Record<string, unknown> | null | undefined;
-                  const assignmentText = (entry: Record<string, unknown> | null | undefined) => {
-                    const assignment = (entry?.assignment ?? []) as Array<{
-                      task?: string;
-                      core?: number;
-                    }>;
-                    return assignment.map((item) => `${item.task}->c${item.core}`).join(" ");
-                  };
-                  return (
-                    <div style={{ fontSize: 10, display: "grid", gap: 4 }}>
-                      <div className="faint">
-                        {String(search.strategy ?? "?")} | domain{" "}
-                        {String(search.domain_size ?? "?")} | evaluated{" "}
-                        {String(search.evaluated ?? "?")} | feasible{" "}
-                        {String(search.feasible_count ?? "?")}
-                      </div>
-                      {best && (
-                        <div className="mono">
-                          best {assignmentText(best)} | wcrt {String(best.max_wcrt ?? "?")} |
-                          load {String(best.max_core_load ?? "?")}
-                        </div>
+
+                  <section className="wb-panel">
+                    <h2>Solver &amp; verification options (PTPN v2.0)</h2>
+                    <p className="wb-muted">
+                      Configure state-space reductions, DBM canonicalization, periodic certification, suspension bounds, and focused single-task WCRT.
+                    </p>
+                    <fieldset className="wb-fields" disabled={operationBusy}>
+                      <label>
+                        <span>Reduction pass</span>
+                        <select
+                          value={solverOptions.reduction}
+                          onChange={(e) =>
+                            setSolverOptions((prev) => ({ ...prev, reduction: e.target.value }))
+                          }
+                        >
+                          <option value="none">None (full SCG)</option>
+                          <option value="upper-bound">Upper-bound zone merging</option>
+                          <option value="cone">Per-task cone projection</option>
+                          <option value="symmetry">Symmetry quotient</option>
+                          <option value="screen">Two-stage HiGHS screen</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Zone canonicalization</span>
+                        <select
+                          value={solverOptions.canonicalization}
+                          onChange={(e) =>
+                            setSolverOptions((prev) => ({
+                              ...prev,
+                              canonicalization: e.target.value,
+                            }))
+                          }
+                        >
+                          <option value="equality">Equality</option>
+                          <option value="max-lower">Max lower bound</option>
+                          <option value="intersection">Intersection</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>WCRT time horizon</span>
+                        <input
+                          type="number"
+                          min={0}
+                          placeholder="Unlimited"
+                          value={solverOptions.horizon}
+                          onChange={(e) =>
+                            setSolverOptions((prev) => ({ ...prev, horizon: e.target.value }))
+                          }
+                        />
+                      </label>
+                      <label>
+                        <span>Preemption recovery cost</span>
+                        <input
+                          type="number"
+                          min={0}
+                          placeholder="0"
+                          value={solverOptions.recoveryCost}
+                          onChange={(e) =>
+                            setSolverOptions((prev) => ({ ...prev, recoveryCost: e.target.value }))
+                          }
+                        />
+                      </label>
+                      <label>
+                        <span>Focused task WCRT</span>
+                        <select
+                          value={solverOptions.focusedMode}
+                          onChange={(e) =>
+                            setSolverOptions((prev) => ({
+                              ...prev,
+                              focusedMode: e.target.value as SolverOptionsState["focusedMode"],
+                            }))
+                          }
+                        >
+                          <option value="none">All tasks (full)</option>
+                          <option value="priority-wcrt">Priority WCRT (--priority-wcrt)</option>
+                          <option value="response-dominance">Response dominance (--response-dominance)</option>
+                        </select>
+                      </label>
+                      {solverOptions.focusedMode !== "none" && (
+                        <label>
+                          <span>Focused target task</span>
+                          <input
+                            list="wb-solver-task-ids"
+                            placeholder="Task ID"
+                            value={solverOptions.focusedTask}
+                            onChange={(e) =>
+                              setSolverOptions((prev) => ({ ...prev, focusedTask: e.target.value }))
+                            }
+                          />
+                        </label>
                       )}
-                      <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                        <thead>
-                          <tr style={{ color: "#7c8ca8" }}>
-                            <th align="left">pareto</th>
-                            <th align="right">wcrt</th>
-                            <th align="right">load</th>
-                            <th align="right">dead</th>
-                            <th align="right">states</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {pareto.map((candidate, index) => (
-                            <tr key={index} style={{ borderTop: "1px solid #11243b" }}>
-                              <td style={{ padding: 2 }}>{assignmentText(candidate)}</td>
-                              <td align="right">{String(candidate.max_wcrt ?? "?")}</td>
-                              <td align="right">{String(candidate.max_core_load ?? "?")}</td>
-                              <td align="right">{String(candidate.deadlock_states ?? "?")}</td>
-                              <td align="right">{String(candidate.states ?? "?")}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                    </fieldset>
+                    <datalist id="wb-solver-task-ids">
+                      {(model?.tasks ?? []).map((t) => (
+                        <option key={t.id} value={t.id} />
+                      ))}
+                    </datalist>
+                    <div className="tm-check-row" style={{ marginTop: 12 }}>
+                      <label>
+                        <input
+                          type="checkbox"
+                          disabled={operationBusy}
+                          checked={solverOptions.extrapolation}
+                          onChange={(e) =>
+                            setSolverOptions((prev) => ({
+                              ...prev,
+                              extrapolation: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>Enable k-extrapolation</span>
+                      </label>
+                      <label>
+                        <input
+                          type="checkbox"
+                          disabled={operationBusy}
+                          checked={solverOptions.stopOnMiss}
+                          onChange={(e) =>
+                            setSolverOptions((prev) => ({
+                              ...prev,
+                              stopOnMiss: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>Stop on first miss/deadlock</span>
+                      </label>
+                      <label>
+                        <input
+                          type="checkbox"
+                          disabled={operationBusy}
+                          checked={solverOptions.certifyPeriodic}
+                          onChange={(e) =>
+                            setSolverOptions((prev) => ({
+                              ...prev,
+                              certifyPeriodic: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>Certify periodic non-completion</span>
+                      </label>
+                      <label>
+                        <input
+                          type="checkbox"
+                          disabled={operationBusy}
+                          checked={solverOptions.checkMaxSuspension}
+                          onChange={(e) =>
+                            setSolverOptions((prev) => ({
+                              ...prev,
+                              checkMaxSuspension: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>Check max continuous suspension</span>
+                      </label>
                     </div>
-                  );
-                })()
-              ) : (
-                <div className="faint">
-                  searches allowed core assignments (RTSL `core any` or TDG `allowed_cores`)
-                </div>
-              )}
-                  </details>
+                    {solverOptions.checkMaxSuspension && (
+                      <fieldset className="wb-fields" style={{ marginTop: 10 }} disabled={operationBusy}>
+                        <label>
+                          <span>Suspension threshold</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
+                            placeholder="Optional"
+                            value={solverOptions.maxSuspensionThreshold}
+                            onChange={(e) =>
+                              setSolverOptions((prev) => ({
+                                ...prev,
+                                maxSuspensionThreshold: e.target.value,
+                              }))
+                            }
+                          />
+                        </label>
+                        <label>
+                          <span>Suspension target task</span>
+                          <input
+                            list="wb-solver-task-ids"
+                            placeholder="All tasks"
+                            value={solverOptions.maxSuspensionTask}
+                            onChange={(e) =>
+                              setSolverOptions((prev) => ({
+                                ...prev,
+                                maxSuspensionTask: e.target.value,
+                              }))
+                            }
+                          />
+                        </label>
+                      </fieldset>
+                    )}
+                  </section>
                 </div>
               )
             ) : activeStage === "results" && analysis ? (
               <div className="wb-document">
-                <SchedulingResults payload={analysis} onReplay={() => setActiveStage("replay")} onStateSpace={() => setActiveStage("state")} onConfigure={() => setActiveStage("configuration")} />
+                <SchedulingResults
+                  payload={analysis}
+                  onReplay={() => {
+                    setSelectedWitnessId(null);
+                    setActiveStage("replay");
+                  }}
+                  onReplayWitness={(witnessId) => {
+                    setSelectedWitnessId(witnessId);
+                    setActiveStage("replay");
+                  }}
+                  onStateSpace={() => setActiveStage("state")}
+                  onConfigure={() => setActiveStage("configuration")}
+                  onSelectTask={
+                    model
+                      ? (taskName) => {
+                          if (model.tasks.some((t) => t.id === taskName)) {
+                            setSelectedTaskId(taskName);
+                            setSelectedEdgeId(null);
+                            setActiveStage("tasks");
+                          }
+                        }
+                      : undefined
+                  }
+                />
                 {history.length > 0 && (
                   <details className="wb-panel wb-disclosure">
-                    <summary>Run history</summary>
+                    <summary>Run history &amp; model diff</summary>
                     <ul className="wb-history">
                       {history.map((entry, index) => (
-                        <li key={`${entry.time}-${index}`}><time>{entry.time}</time><strong>{entry.verdict}</strong><span>{entry.detail}</span></li>
+                        <li key={`${entry.time}-${index}`}>
+                          <time>{entry.time}</time>
+                          <strong>{entry.verdict}</strong>
+                          <span>{entry.detail}</span>
+                        </li>
                       ))}
                     </ul>
-                    <button className="wb-button" disabled={snapshots.length < 2} onClick={() => setCompareOpen(true)}>Compare last two runs</button>
+                    <button
+                      className="wb-button"
+                      disabled={snapshots.length < 2}
+                      onClick={() => setCompareOpen(true)}
+                    >
+                      Compare last two runs &amp; model diff
+                    </button>
                   </details>
                 )}
               </div>
@@ -1808,15 +2718,26 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
                   setBinaryOptions((previous) => ({ ...previous, cpu, freq }));
                   setActiveStage("configuration");
                 }}
-                onSelectFunction={onSelectFunction}
+                onSelectFunction={(row) => {
+                  setActiveStage("cfg");
+                  void loadFunctionCfg(functionSelector(row));
+                }}
               />
             ) : activeStage === "functions" && binary ? (
-              <BinaryFunctions binary={binary} onSelect={onSelectFunction} />
+              <BinaryFunctions
+                binary={binary}
+                onSelect={(row) => {
+                  setActiveStage("cfg");
+                  void loadFunctionCfg(functionSelector(row));
+                }}
+              />
             ) : activeStage === "elf" && binary ? (
               <CodeStage
-                doc={binary.elf_view.length > ELF_TEXT_CHAR_LIMIT
-                  ? `${binary.elf_view.slice(0, ELF_TEXT_CHAR_LIMIT)}\n\nFull layout: ${binary.artifacts_dir}`
-                  : binary.elf_view}
+                doc={
+                  binary.elf_view.length > ELF_TEXT_CHAR_LIMIT
+                    ? `${binary.elf_view.slice(0, ELF_TEXT_CHAR_LIMIT)}\n\nFull layout: ${binary.artifacts_dir}`
+                    : binary.elf_view
+                }
                 stageKey="binary-elf"
               />
             ) : activeStage === "cfg" && binary ? (
@@ -1826,7 +2747,16 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
                 error={cfgError}
                 selector={cfgSelector ?? ""}
                 highlightPath={wcetPath}
-                onReload={() => { if (cfgSelector) void loadFunctionCfg(cfgSelector, wcetPath); }}
+                onReload={() => {
+                  if (cfgSelector) void loadFunctionCfg(cfgSelector, wcetPath);
+                }}
+                onSetLoopBound={(header, bound) => {
+                  setLoopBounds((prev) => [
+                    ...prev.filter((item) => item.header !== header),
+                    { header, bound },
+                  ]);
+                  setStatus({ text: `Added loop bound ${header} -> ${bound}`, tone: "accent" });
+                }}
               />
             ) : activeStage === "analysis" && binary ? (
               <div className="wb-document">
@@ -1835,6 +2765,7 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
                   options={binaryRunOptions ?? {}}
                   onOpenConfig={() => setActiveStage("configuration")}
                   onOpenCfg={() => setActiveStage("cfg")}
+                  onOpenMapping={() => setActiveStage("mapping")}
                   onOpenPath={(selector, path) => {
                     setActiveStage("cfg");
                     void loadFunctionCfg(selector, path);
@@ -1851,6 +2782,30 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
                   />
                 </details>
               </div>
+            ) : activeStage === "mapping" && binary ? (
+              <TaskMappingWizard
+                binary={binary}
+                existingModel={model}
+                onOpenConfig={() => setActiveStage("configuration")}
+                onRefreshModelTimings={(candidates, runId) => {
+                  dispatchModel({ type: "refresh_elf_timings", candidates, runId });
+                  setWorkflow("spec");
+                  setActiveStage("tasks");
+                  setStatus({ text: "Refreshed ELF timings in task model", tone: "good" });
+                }}
+                onPromoteModel={(promoted) => {
+                  loadModel(promoted, true);
+                  setPolicyOverride("");
+                  setSelectedTaskId(promoted.tasks[0]?.id ?? null);
+                  setSelectedEdgeId(null);
+                  setWorkflow("spec");
+                  setActiveStage("tasks");
+                  setStatus({
+                    text: `Promoted ${promoted.tasks.length} ELF tasks (cycles)`,
+                    tone: "good",
+                  });
+                }}
+              />
             ) : activeStage === "semantics" && !isBinary ? (
               <SemanticsStage
                 policy={resultPolicy}
@@ -1862,10 +2817,32 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
                 sweepBusy={sweepBusy}
                 sweepProgress={sweepProgress}
                 sweepBudget={{ maxStates: sweepMaxStates, timeoutSecs: sweepTimeoutSecs }}
-                canSweep={Boolean(currentPath) && (!operationBusy || sweepBusy)}
+                canSweep={Boolean(model || currentPath) && (!operationBusy || sweepBusy)}
                 onRunSweep={() => void runSweep()}
+                onAdoptPolicy={
+                  model
+                    ? (polId) => {
+                        dispatchModel({ type: "update_system", patch: { policy: polId } });
+                        setPolicyOverride("");
+                        setStatus({ text: `Model policy set to ${polId}`, tone: "good" });
+                      }
+                    : undefined
+                }
               />
-            ) : activeStage === "replay" && analysis?.result.scg.valid ? (
+            ) : activeStage === "dag" && analysis ? (
+              <div className="wb-document">
+                {analysis.result.tdg_mermaid && (
+                  <details className="wb-panel wb-disclosure" open>
+                    <summary>TDG Mermaid flowchart (ptpn analyze --export-tdg)</summary>
+                    <Mermaid chart={analysis.result.tdg_mermaid} />
+                  </details>
+                )}
+                <CodeStage doc={doc} stageKey={`${workflow}-${activeStage}`} />
+              </div>
+            ) : activeStage === "replay" &&
+              analysis &&
+              (analysis.result.scg.valid ||
+                collectReplayWitnesses(analysis).length > 0) ? (
               compareMode ? (
                 <ReplayCompare
                   lanes={compareLanes}
@@ -1873,7 +2850,9 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
                   progress={compareProgress}
                   selected={compareSelected}
                   onToggle={toggleComparePolicy}
-                  onRun={() => { if (!operationBusy) void runPolicyComparison(); }}
+                  onRun={() => {
+                    if (!operationBusy) void runPolicyComparison();
+                  }}
                   onClose={() => setCompareMode(false)}
                   maxStates={Math.min(budget.maxStates, 5_000)}
                   timeoutSecs={Math.min(budget.timeoutSecs || 20, 20)}
@@ -1884,10 +2863,12 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
                 <ScgReplay
                   scg={analysis.result.scg}
                   trace={analysis.deadlock_trace}
-                  modelLabel={fileName(analysis.result.path)}
+                  witnesses={collectReplayWitnesses(analysis)}
+                  initialWitnessId={selectedWitnessId}
+                  modelLabel={displayName}
                   policy={resultPolicy.label}
                   tie={specRunConfig?.tie ?? tie}
-                  tasks={taskMetrics}
+                  tasks={taskMetricsList}
                   onCompare={openPolicyCompare}
                 />
               )
@@ -1896,45 +2877,144 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
             ) : (
               <div className="wb-empty" role="status">
                 {busy ? <RefreshCw size={24} className="spin" /> : <Network size={24} />}
-                <h2>{busy
-                  ? isBinary ? "Inspecting firmware" : "Verifying model"
-                    : activeStage === "source" ? activeSource?.error ? "Could not read the model" : activeSource ? "The source file is empty" : "Loading model source"
-                    : isBinary ? "Firmware data unavailable" : "Ready to verify"}</h2>
-                <p>{busy
-                  ? isBinary ? "Recovering the ELF layout and program control flow." : "Exploring the model's reachable states."
-                  : activeStage === "source" ? activeSource?.error ?? ""
-                    : isBinary ? "Run the analysis again or open an ELF file from the File menu."
-                      : "Run verification to see the calculated results and evidence."}</p>
-                {!busy && !isBinary && activeStage !== "source" && (
-                  <button className="wb-button" onClick={() => setActiveStage("configuration")}>Review configuration <ArrowRight size={15} /></button>
+                <h2>
+                  {busy
+                    ? isBinary
+                      ? "Inspecting firmware"
+                      : "Verifying model"
+                    : isBinary
+                      ? "Firmware data unavailable"
+                      : "Ready to verify"}
+                </h2>
+                <p>
+                  {busy
+                    ? isBinary
+                      ? "Recovering the ELF layout and program control flow."
+                      : "Exploring reachable state classes."
+                    : isBinary
+                      ? "Run timing analysis or open an ELF file from the File menu."
+                      : "Click Run verification in the top bar to compute WCRT and deadlock outcomes."}
+                </p>
+                {!busy && !isBinary && model && activeStage !== "tasks" && (
+                  <button className="wb-button" onClick={() => setActiveStage("tasks")}>
+                    Back to Task Table <ArrowRight size={15} />
+                  </button>
                 )}
               </div>
             )}
+
+            {!isBinary &&
+              model &&
+              (activeStage === "tasks" ||
+                activeStage === "dependencies" ||
+                activeStage === "resources") && (
+                <ProblemsPanel
+                  diagnostics={diagnostics}
+                  onSelectDiagnostic={handleDiagnosticClick}
+                />
+              )}
           </div>
         </div>
       </main>
+
+      {showTaskInspector && model && (
+        <TaskInspector
+          model={model}
+          activePolicy={effectivePolicy}
+          task={selectedTask}
+          selectedEdge={selectedEdge}
+          diagnostics={diagnostics}
+          computedPriority={selectedTask ? computedPriorities[selectedTask.id] : undefined}
+          runMetric={selectedTask ? runMetricsMap[selectedTask.id] : undefined}
+          disabled={operationBusy}
+          onUpdateTask={(id, updater) =>
+            dispatchModel({ type: "update_task", taskId: id, updater })
+          }
+          onRenameTask={(oldId, newId) => {
+            dispatchModel({ type: "rename_task", oldId, newId });
+            setSelectedTaskId(newId);
+          }}
+          onDeleteTask={(id) => {
+            dispatchModel({ type: "delete_tasks", taskIds: [id] });
+            if (selectedTaskId === id) setSelectedTaskId(null);
+          }}
+          onUpsertLock={(id) =>
+            dispatchModel({
+              type: "upsert_lock",
+              lock: { id, kind: id.startsWith("spin") ? "spin" : "mutex" },
+            })
+          }
+          onUpdateEdge={(edgeId, patch) =>
+            dispatchModel({ type: "update_edge", edgeId, patch })
+          }
+          onDeleteEdge={(edgeId) => {
+            dispatchModel({ type: "delete_edge", edgeId });
+            if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
+          }}
+          onJumpToElfCfg={
+            binary
+              ? (selector) => {
+                  setWorkflow("binary");
+                  setActiveStage("cfg");
+                  void loadFunctionCfg(selector);
+                }
+              : undefined
+          }
+        />
+      )}
 
       {showOutput && (
         <section className="wb-output" aria-label="Run output">
           <div className="wb-panel-heading">
             <h2>Run output</h2>
-            <button className="wb-button wb-icon" onClick={() => setShowOutput(false)} aria-label="Close output"><X size={17} /></button>
+            <button
+              className="wb-button wb-icon"
+              onClick={() => setShowOutput(false)}
+              aria-label="Close output"
+            >
+              <X size={17} />
+            </button>
           </div>
           <div className="wb-output-content">
-            <div><strong>{detail.title}</strong><pre>{detail.body}</pre></div>
-            <pre>{busy
-              ? liveLog.slice(-80).join("\n") || "Waiting for output..."
-              : analysis?.result.logs.join("\n") || binary?.warnings.join("\n") || "No log output."}</pre>
+            <div>
+              <strong>{detail.title}</strong>
+              <pre>{detail.body}</pre>
+            </div>
+            <pre>
+              {busy
+                ? liveLog.slice(-80).join("\n") || "Waiting for output..."
+                : analysis?.result.logs.join("\n") ||
+                  binary?.warnings.join("\n") ||
+                  "No log output."}
+            </pre>
             {!isBinary && analysis?.docs.assumptions && (
-              <details><summary>Analysis assumptions</summary><pre>{analysis.docs.assumptions}</pre></details>
+              <details>
+                <summary>Analysis assumptions</summary>
+                <pre>{analysis.docs.assumptions}</pre>
+              </details>
             )}
           </div>
         </section>
       )}
+
       <footer className="workbench-footer">
-        <span className={`wb-status wb-status-${status.tone}`} role="status"><i />{status.text}</span>
+        <span className={`wb-status wb-status-${status.tone}`} role="status">
+          <i />
+          {status.text}
+        </span>
+        {!isBinary && model && (
+          <span className="wb-muted">
+            {model.tasks.length} tasks | {model.cores} cores | unit: {model.timeUnit}
+            {diagnostics.length > 0 ? ` | ${diagnostics.length} check item(s)` : ""}
+            {modelChangedSinceRun ? " | results from older model" : ""}
+          </span>
+        )}
         {busy && <span className="wb-muted">{(liveElapsed / 1000).toFixed(1)} s</span>}
-        <button className="wb-button wb-quiet" onClick={() => setShowOutput((previous) => !previous)} aria-expanded={showOutput}>
+        <button
+          className="wb-button wb-quiet"
+          onClick={() => setShowOutput((previous) => !previous)}
+          aria-expanded={showOutput}
+        >
           <Terminal size={15} /> Run output
         </button>
       </footer>
@@ -1988,7 +3068,9 @@ ${cfg.source?.file ?? "Source location unavailable"}`,
       {guideOpen && <WorkflowGuide onClose={() => setGuideOpen(false)} />}
 
       {error && (
-        <button className="toast" role="alert" onClick={() => setError(null)}>{error}</button>
+        <button className="toast" role="alert" onClick={() => setError(null)}>
+          {error}
+        </button>
       )}
     </div>
   );

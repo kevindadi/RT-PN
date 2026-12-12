@@ -1,3 +1,5 @@
+import type { SystemModel } from "./model/systemModel";
+
 export interface GraphNode {
   id: string;
   kind: string;
@@ -70,6 +72,7 @@ export interface AnalysisResult {
   scg: StateGraph;
   metrics: Record<string, unknown>;
   tdg: Record<string, unknown>;
+  tdg_mermaid?: string;
   workflow_label: string;
   binary_artifact: string;
   exit_code: number | null;
@@ -102,6 +105,8 @@ export interface PendingMeasurement {
   expected_segments: number | null;
   line: number | null;
   column: number | null;
+  locks?: string[];
+  wcet_method?: string;
 }
 
 export interface FilledSource {
@@ -119,10 +124,12 @@ export interface ProjectFile {
   version: number;
   workflow: "spec" | "binary";
   modelPath: string;
+  model?: SystemModel;
   stage: Stage;
   budgets: { maxStates: number; timeoutSecs: number; maxMemoryMb: number };
   policy?: string;
   tie?: string;
+  solverOptions?: Partial<AnalysisOptions>;
   binaryOptions?: BinaryOptions;
   savedAt: string;
 }
@@ -160,6 +167,9 @@ export interface BinaryOptions {
   cpu?: string;
   board_profile?: string;
   freq?: string;
+  path_analysis?: "longest-path" | "ipet" | string;
+  flowfacts?: string[];
+  require_safe?: boolean;
 }
 
 export interface BinaryCfgInstruction {
@@ -251,6 +261,8 @@ export interface BinaryAnalysis {
   data_cache: Record<string, unknown> | null;
   data_memory: Record<string, unknown> | null;
   branch_prediction: Record<string, unknown> | null;
+  multicore?: Record<string, unknown> | null;
+  system_model?: Record<string, unknown> | null;
   caveats: string[];
 }
 
@@ -280,6 +292,7 @@ export interface ElfWorkflow {
   timing: Record<string, unknown>;
   roots: Array<Record<string, unknown>>;
   concurrency: Array<Record<string, unknown>>;
+  locks?: Array<Record<string, unknown>>;
   function_rows: BinaryFunctionRow[];
   cfg_diagnostics: Array<Record<string, unknown>>;
   caveats: string[];
@@ -304,6 +317,18 @@ export interface AnalysisOptions {
   max_memory_mb?: number;
   policy?: string;
   tie?: string;
+  reduction?: "none" | "upper-bound" | "cone" | "symmetry" | "screen" | string;
+  canonicalization?: "equality" | "max-lower" | "intersection" | string;
+  extrapolation?: boolean;
+  horizon?: number;
+  stop_on_miss?: boolean;
+  certify_periodic?: boolean;
+  check_max_suspension?: boolean;
+  max_suspension_threshold?: number;
+  max_suspension_task?: string;
+  recovery_cost?: number;
+  priority_wcrt_task?: string;
+  response_dominance_task?: string;
 }
 
 export interface RunRecord {
@@ -315,6 +340,9 @@ export interface RunRecord {
 export type Workflow = "none" | "spec" | "binary";
 
 export type Stage =
+  | "tasks"
+  | "dependencies"
+  | "resources"
   | "source"
   | "configuration"
   | "results"
@@ -329,4 +357,5 @@ export type Stage =
   | "elf"
   | "functions"
   | "cfg"
-  | "analysis";
+  | "analysis"
+  | "mapping";

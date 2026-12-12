@@ -314,6 +314,7 @@ export function SemanticsStage({
   sweepBudget,
   canSweep,
   onRunSweep,
+  onAdoptPolicy,
 }: {
   policy: SchedulingPolicy;
   tie: string;
@@ -326,6 +327,7 @@ export function SemanticsStage({
   sweepBudget: { maxStates: number; timeoutSecs: number };
   canSweep: boolean;
   onRunSweep: () => void;
+  onAdoptPolicy?: (policyId: string) => void;
 }) {
   return (
     <div className="semantics">
@@ -418,6 +420,7 @@ export function SemanticsStage({
                 <th align="right">states</th>
                 <th align="right">deadlocks</th>
                 <th align="right">elapsed</th>
+                {onAdoptPolicy && <th align="right">action</th>}
               </tr>
             </thead>
             <tbody>
@@ -439,6 +442,17 @@ export function SemanticsStage({
                   <td align="right">{entry.states}</td>
                   <td align="right">{entry.deadlocks}</td>
                   <td align="right">{entry.elapsedMs} ms</td>
+                  {onAdoptPolicy && (
+                    <td align="right">
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={() => onAdoptPolicy(entry.policy)}
+                      >
+                        Set policy
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

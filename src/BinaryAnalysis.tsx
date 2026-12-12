@@ -45,12 +45,14 @@ export function BinaryAnalysisView({
   onOpenPath,
   onOpenConfig,
   onOpenCfg,
+  onOpenMapping,
 }: {
   binary: ElfWorkflow;
   options: BinaryOptions;
   onOpenPath: (selector: string, path: string[]) => void;
   onOpenConfig: () => void;
   onOpenCfg: () => void;
+  onOpenMapping?: () => void;
 }) {
   const analysis = binary.analysis;
   const model = record(analysis?.model) ?? {};
@@ -61,6 +63,8 @@ export function BinaryAnalysisView({
   const dcache = record(analysis?.data_cache);
   const memory = record(analysis?.data_memory);
   const branch = record(analysis?.branch_prediction);
+  const multicore = record(analysis?.multicore);
+  const sysModel = record(analysis?.system_model);
   const wcetRoots = Array.isArray(wcet?.roots)
     ? (wcet!.roots as Array<Record<string, unknown>>)
     : [];
@@ -77,7 +81,9 @@ export function BinaryAnalysisView({
   const [selectedTab, setTab] = useState("summary");
   const tabs = [
     { id: "summary", label: "Summary", available: true },
-    { id: "wcet", label: "Longest path", available: Boolean(wcet) },
+    { id: "wcet", label: "WCET / IPET", available: Boolean(wcet) },
+    { id: "system", label: "Layered system", available: Boolean(sysModel) },
+    { id: "multicore", label: "Multicore", available: Boolean(multicore) },
     { id: "cache", label: "Caches", available: Boolean(icache || dcache) },
     { id: "memory", label: "Data memory", available: Boolean(memory) },
     { id: "pipeline", label: "Pipeline", available: Boolean(pipeline) },
@@ -208,8 +214,8 @@ export function BinaryAnalysisView({
             : "This run has no instruction timing model. Browse the CFG or configure a CPU and board profile."}</p>
         </div>
         {runCpu
-          ? <button className="wb-button" onClick={onOpenConfig}>Edit configuration</button>
-          : <div className="wb-actions"><button className="wb-button" onClick={onOpenCfg}>Browse CFG</button><button className="wb-button" onClick={onOpenConfig}>Configure timing</button></div>}
+          ? <div className="wb-actions"><button className="wb-button" onClick={onOpenConfig}>Edit configuration</button>{onOpenMapping && <button className="wb-button wb-primary" onClick={onOpenMapping}>Map to Task Model <ArrowRight size={15} /></button>}</div>
+          : <div className="wb-actions"><button className="wb-button" onClick={onOpenCfg}>Browse CFG</button><button className="wb-button" onClick={onOpenConfig}>Configure timing</button>{onOpenMapping && <button className="wb-button wb-primary" onClick={onOpenMapping}>Map to Task Model <ArrowRight size={15} /></button>}</div>}
       </section>
 
       <div className="wb-analysis-actions">
@@ -397,6 +403,39 @@ export function BinaryAnalysisView({
               <Fact label="Instruction overrides" value={str(extras.board_profile_pipeline_instruction_overrides) || "-"} />
             </div>
             <button className="wb-button" onClick={onOpenCfg}>Inspect block timings <ArrowRight size={15} /></button>
+          </section>
+        )}
+        {tab === "multicore" && multicore && (
+          <section className="analysis-card analysis-card-wide">
+            <div className="sem-eyebrow">MULTICORE INTERFERENCE BUDGET</div>
+            <div className="analysis-facts">
+              <Fact label="model" value={str(multicore.model) || "access-budget"} />
+              <Fact label="cores" value={fmtNumber(multicore.cores)} />
+              <Fact label="core_id" value={fmtNumber(multicore.core_id)} />
+              <Fact label="extra cycles" value={fmtNumber(multicore.interference_cycles)} />
+            </div>
+            <CaveatList items={Array.isArray(multicore.caveats) ? (multicore.caveats as string[]) : []} />
+          </section>
+        )}
+        {tab === "system" && sysModel && (
+          <section className="analysis-card analysis-card-wide">
+            <div className="sem-eyebrow">LAYERED SYSTEM MODEL (STATE-EQUATION RELAXATION)</div>
+            <div className="analysis-facts">
+              <Fact label="model" value={str(sysModel.model)} />
+              <Fact label="cores" value={fmtNumber(sysModel.cores)} />
+              <Fact label="analyzed core" value={fmtNumber(sysModel.core_id)} />
+              <Fact label="tasks" value={fmtNumber(record(sysModel.bound)?.tasks)} />
+              <Fact label="bound status" value={str(record(sysModel.bound)?.status)} />
+              <Fact label="bound cycles" value={fmtNumber(record(sysModel.bound)?.cycles, 1)} />
+            </div>
+            {onOpenMapping && (
+              <div style={{ margin: "10px 0" }}>
+                <button className="wb-button wb-primary" onClick={onOpenMapping}>
+                  Promote roots to PTPN Task Model <ArrowRight size={15} />
+                </button>
+              </div>
+            )}
+            <CaveatList items={Array.isArray(sysModel.caveats) ? (sysModel.caveats as string[]) : []} />
           </section>
         )}
       </div>

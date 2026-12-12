@@ -15,14 +15,20 @@ import type {
   PendingMeasurement,
   WorkspaceProject,
 } from "./types";
+import type {
+  ElfSystemCandidates,
+  ModelDescription,
+  ModelDiagnostic,
+  SystemModel,
+} from "./model/systemModel";
 
 export async function pickSpecification(): Promise<string | null> {
   const selected = await open({
     multiple: false,
     directory: false,
-    title: "Open a PTPN model",
+    title: "Open a task model (RTSL, DOT, TDG JSON, or PTPN)",
     filters: [
-      { name: "PTPN models", extensions: ["rtsl", "json", "ptpn"] },
+      { name: "Task & PTPN models", extensions: ["rtsl", "dot", "gv", "json", "rtpn", "ptpn"] },
       { name: "All files", extensions: ["*"] },
     ],
   });
@@ -190,4 +196,95 @@ export function resolveCliPath(): Promise<EngineInfo | null> {
 
 export function resolveElf2tdgPath(): Promise<EngineInfo | null> {
   return invoke<EngineInfo | null>("resolve_elf2tdg_path");
+}
+
+export function modelImport(path: string): Promise<SystemModel> {
+  return invoke<SystemModel>("model_import", { path });
+}
+
+export function modelImportText(
+  source: string,
+  format: "rtsl" | "json" | "dot",
+  name?: string,
+): Promise<SystemModel> {
+  return invoke<SystemModel>("model_import_text", {
+    source,
+    format,
+    name: name ?? null,
+  });
+}
+
+export function modelExport(
+  model: SystemModel,
+  format: "rtsl" | "json" | "dot",
+  path?: string,
+): Promise<string> {
+  return invoke<string>("model_export", {
+    model,
+    format,
+    path: path ?? null,
+  });
+}
+
+export function modelValidate(
+  model: SystemModel,
+  policy?: string,
+): Promise<ModelDiagnostic[]> {
+  return invoke<ModelDiagnostic[]>("model_validate", {
+    model,
+    policy: policy ?? null,
+  });
+}
+
+export function modelDescribe(
+  model: SystemModel,
+  policy?: string,
+  tie?: string,
+): Promise<ModelDescription> {
+  return invoke<ModelDescription>("model_describe", {
+    model,
+    policy: policy ?? null,
+    tie: tie ?? null,
+  });
+}
+
+export function analyzeSystemModel(
+  model: SystemModel,
+  options?: AnalysisOptions,
+): Promise<AnalysisPayload> {
+  return invoke<AnalysisPayload>("analyze_system_model", {
+    model,
+    options: options ?? null,
+  });
+}
+
+export function allocateSystemModel(
+  model: SystemModel,
+  options?: {
+    max_candidates?: number;
+    candidate_max_states?: number;
+    objective?: string;
+    require_certified_wcet?: boolean;
+  },
+): Promise<AllocationReport> {
+  return invoke<AllocationReport>("allocate_system_model", {
+    model,
+    options: options ?? null,
+  });
+}
+
+export function binarySystemModel(
+  artifactPath: string,
+  elfPath?: string,
+): Promise<ElfSystemCandidates> {
+  return invoke<ElfSystemCandidates>("binary_system_model", {
+    artifactPath,
+    elfPath: elfPath ?? null,
+  });
+}
+
+export function binaryListPasses(boardProfile?: string): Promise<string> {
+  return invoke<string>("binary_list_passes", {
+    boardProfile: boardProfile ?? null,
+  });
 }
