@@ -54,7 +54,7 @@ export function collectManifest(toolchain) {
       rustc: toolVersion(toolchain.rustc, ["--version"]),
       cmake: toolVersion(toolchain.cmake, ["--version"]),
       ninja: toolVersion(toolchain.ninja, ["--version"]),
-      vcpkgTriplet: toolchain.cxxToolchain === "msvc" ? "x64-windows-static" : "x64-mingw-static",
+      cxxDeps: "vendored-submodules",
       msvcTools: toolchain.msvc ? envValue(toolchain.msvc.env, "VCToolsVersion") : null,
     },
   };

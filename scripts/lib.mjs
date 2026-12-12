@@ -405,7 +405,6 @@ export function detectToolchain({ required = false } = {}) {
     [process.env.VCPKG_ROOT, "D:/vcpkg", path.join(os.homedir(), "vcpkg")],
     (dir) => fs.existsSync(path.join(dir, "scripts", "buildsystems", "vcpkg.cmake")),
   );
-  if (!vcpkgRoot) missing.push("vcpkg checkout (set VCPKG_ROOT in .env.local)");
 
   const rustc = process.env.RUSTC ?? which("rustc") ?? "rustc";
   const cargo = process.env.CARGO ?? which("cargo") ?? "cargo";

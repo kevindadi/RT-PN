@@ -1,0 +1,22 @@
+// RT-PN quick-start Graphviz DOT task model.
+// Open directly in RT-PN -> Scheduling verification -> Open model,
+// then inspect or refine attributes in the Task Table and run verification.
+
+digraph FlightControl {
+  cpus = 2;
+  policy = "pip";
+  time_unit = "ms";
+
+  imu_read [kind="periodic", core="0", prio="120", period="20", deadline="20", time="2,3", start="true"];
+  sensor_fusion [kind="aperiodic", core="1", prio="110", deadline="20", locks="mutex_state", time="1,1; 2,3; 1,1"];
+  telemetry [kind="aperiodic", core="0", prio="95", deadline="20", locks="mutex_state", time="1,1; 1,2; 1,1"];
+  actuator_cmd [kind="normal", core="1", prio="105", deadline="20", time="1,2", end="true"];
+
+  "__join_out" [kind="join", shape="diamond"];
+
+  imu_read -> sensor_fusion;
+  imu_read -> telemetry;
+  sensor_fusion -> "__join_out";
+  telemetry -> "__join_out";
+  "__join_out" -> actuator_cmd;
+}

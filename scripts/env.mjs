@@ -34,15 +34,12 @@ row(
   "install the Visual Studio C++ build tools",
 );
 row(
-  "c++ triplet",
-  toolchain.cxxToolchain === "msvc"
-    ? "x64-windows-static"
-    : toolchain.cxxToolchain === "mingw"
-      ? "x64-mingw-static"
-      : null,
-  "see the C++ toolchain row",
+  "c++ deps",
+  fs.existsSync(path.join(paths.ptpnEngine, "third_party", "HiGHS", "CMakeLists.txt"))
+    ? "vendored submodules (C++20 / HiGHS)"
+    : null,
+  "run `just setup` to initialize nested third_party submodules",
 );
-row("vcpkg", toolchain.vcpkgRoot, "set VCPKG_ROOT in .env.local");
 row("rustc", toolchain.rustc, "install the Rust toolchain");
 row("cargo", toolchain.cargo, "install the Rust toolchain");
 
@@ -74,6 +71,7 @@ console.log("\nEngines");
 console.log("-------");
 const engines = [
   ["prioritized-tpn", paths.ptpnEngine, "CMakeLists.txt"],
+  ["ptpn third_party", path.join(paths.ptpnEngine, "third_party", "HiGHS"), "CMakeLists.txt"],
   ["elf2tdg", paths.elf2tdgEngine, "Cargo.toml"],
 ];
 let enginesReady = true;
@@ -84,7 +82,7 @@ for (const [name, dir, marker] of engines) {
 }
 
 const problems = [...toolchain.missing];
-if (!enginesReady) problems.push("engine submodules are not checked out (run `just setup`)");
+if (!enginesReady) problems.push("engine submodules (or nested third_party submodules) are not checked out (run `just setup`)");
 
 if (problems.length > 0) {
   console.log(`\n${strict ? "error" : "warning"}: ${problems.length} problem(s)`);

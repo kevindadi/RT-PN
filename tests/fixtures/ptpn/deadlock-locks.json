@@ -1,0 +1,37 @@
+{
+  "graph": {
+    "name": "deadlock_demo"
+  },
+  "configuration": {
+    "num_cpus": 2,
+    "cores_per_cpu": 1,
+    "task_place_capacity": 1,
+    "shared_locks": ["mutexA", "mutexB"],
+    "policy": "fixed",
+    "start": ["low", "high"],
+    "end": ["low", "high"]
+  },
+  "nodes": [
+    {
+      "id": "low",
+      "type": "task",
+      "core": 0,
+      "priority": 10,
+      "locks": ["mutexA", "mutexB"],
+      "time": [[1, 1], [1, 1], [1, 1], [1, 1], [1, 1]],
+      "wcet_kind": "estimated",
+      "wcet_method": "datasheet"
+    },
+    {
+      "id": "high",
+      "type": "task",
+      "core": 1,
+      "priority": 20,
+      "locks": ["mutexB", "mutexA"],
+      "time": [[1, 1], [1, 1], [1, 1], [1, 1], [1, 1]],
+      "wcet_kind": "estimated",
+      "wcet_method": "datasheet"
+    }
+  ],
+  "edges": []
+}

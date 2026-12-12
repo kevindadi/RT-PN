@@ -1,6 +1,6 @@
 // Build the two analysis engines:
-//   ptpn      C++17 / CMake + Ninja + vcpkg (release: MSVC, static CRT + static
-//             Boost -> a single self-contained ptpn.exe for the Tauri sidecar)
+//   ptpn      C++20 / CMake + Ninja + vendored third_party submodules (release:
+//             MSVC, static CRT -> a single self-contained ptpn.exe sidecar)
 //   elf2tdg   Rust / cargo (release, locked)
 //
 // Usage: node scripts/engines.mjs [all|ptpn|elf2tdg] [--fresh]
@@ -32,23 +32,20 @@ const target = process.argv[2] && !process.argv[2].startsWith("--") ? process.ar
 const freshRequested = process.argv.includes("--fresh");
 const toolchain = detectToolchain({ required: true });
 
-const VCPKG_TRIPLET = toolchain.cxxToolchain === "msvc" ? "x64-windows-static" : "x64-mingw-static";
-
 function buildPtpnMsvc() {
   const { msvc } = toolchain;
-  const toolchainFile = path.join(toolchain.vcpkgRoot, "scripts", "buildsystems", "vcpkg.cmake");
   // PTPN_BUILD_TESTING=1 configures a second tree that also builds the gtest
   // suites (ctest needs them); the release tree stays test-free and fast.
   const testing = process.env.PTPN_BUILD_TESTING === "1";
   const buildDir = testing ? path.join(paths.build, "ptpn-test") : paths.ptpnBuild;
   const cacheFile = path.join(buildDir, "CMakeCache.txt");
 
-  // Switching C++ toolchains or triplets invalidates the whole build tree: a
-  // half-reused cache would mix MSVC and MinGW artefacts.
+  // Switching C++ toolchains or migrating from legacy vcpkg builds invalidates
+  // the whole build tree.
   let fresh = freshRequested;
   if (!fresh && fs.existsSync(cacheFile)) {
     const cache = fs.readFileSync(cacheFile, "utf8");
-    fresh ||= !cache.includes(`VCPKG_TARGET_TRIPLET:STRING=${VCPKG_TRIPLET}`);
+    fresh ||= cache.includes("VCPKG_TOOLCHAIN") || cache.includes("VCPKG_TARGET_TRIPLET");
     fresh ||= /g\+\+\.exe|gcc\.exe/i.test(cache);
   }
   if (fresh && fs.existsSync(buildDir)) {
@@ -62,12 +59,12 @@ function buildPtpnMsvc() {
     "-G", "Ninja",
     `-DCMAKE_MAKE_PROGRAM=${toolchain.ninja}`,
     "-DCMAKE_BUILD_TYPE=Release",
-    `-DCMAKE_TOOLCHAIN_FILE=${toolchainFile}`,
-    `-DVCPKG_TARGET_TRIPLET=${VCPKG_TRIPLET}`,
-    "-DVCPKG_MANIFEST_MODE=ON",
-    // Static C runtime for the vcpkg x64-windows-static dependencies.
-    "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
-    // Some FetchContent dependencies still declare cmake_minimum_required < 3.5,
+    // Static C runtime for release binary; gtest_force_shared_crt=ON in
+    // third_party/CMakeLists.txt requires MultiThreadedDLL when testing.
+    testing
+      ? "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
+      : "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+    // Some vendored dependencies still declare cmake_minimum_required < 3.5,
     // which CMake 4 rejects unless the compatibility floor is lowered.
     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
     testing ? "-DBUILD_TESTING=ON" : "-DBUILD_TESTING=OFF",
@@ -84,8 +81,6 @@ function buildPtpnMsvc() {
     ...baseEnv,
     ...scratchEnv(),
     ...gitTlsEnv,
-    VCPKG_ROOT: toolchain.vcpkgRoot,
-    VCPKG_DEFAULT_TRIPLET: VCPKG_TRIPLET,
     PATH: [
       path.dirname(toolchain.ninja),
       envValue(msvc.env, "PATH") ?? "",
@@ -104,19 +99,18 @@ function buildPtpnMsvc() {
 
   const binary = path.join(buildDir, bin("ptpn"));
   if (!exists(binary)) throw new Error(`build finished but ${binary} is missing`);
-  verifyStaticMsvc(msvc, binary);
+  if (!testing) verifyStaticMsvc(msvc, binary);
 }
 
 function buildPtpnMingw() {
   const compiler = path.join(toolchain.mingwBin, bin("g++"));
   const cCompiler = path.join(toolchain.mingwBin, bin("gcc"));
-  const toolchainFile = path.join(toolchain.vcpkgRoot, "scripts", "buildsystems", "vcpkg.cmake");
   const cacheFile = path.join(paths.ptpnBuild, "CMakeCache.txt");
 
   let fresh = freshRequested;
   if (!fresh && fs.existsSync(cacheFile)) {
     const cache = fs.readFileSync(cacheFile, "utf8");
-    fresh ||= !cache.includes(`VCPKG_TARGET_TRIPLET:STRING=${VCPKG_TRIPLET}`);
+    fresh ||= cache.includes("VCPKG_TOOLCHAIN") || cache.includes("VCPKG_TARGET_TRIPLET");
     fresh ||= /cl\.exe|MSVC/i.test(cache);
   }
   if (fresh && fs.existsSync(paths.ptpnBuild)) {
@@ -133,9 +127,6 @@ function buildPtpnMingw() {
     "-DCMAKE_BUILD_TYPE=Release",
     `-DCMAKE_C_COMPILER=${cCompiler}`,
     `-DCMAKE_CXX_COMPILER=${compiler}`,
-    `-DCMAKE_TOOLCHAIN_FILE=${toolchainFile}`,
-    `-DVCPKG_TARGET_TRIPLET=${VCPKG_TRIPLET}`,
-    "-DVCPKG_MANIFEST_MODE=ON",
     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
     "-DCMAKE_EXE_LINKER_FLAGS=-static -static-libgcc -static-libstdc++",
     "-DBUILD_TESTING=OFF",
@@ -145,8 +136,6 @@ function buildPtpnMingw() {
   const env = {
     ...scratchEnv(),
     ...gitTlsEnv,
-    VCPKG_ROOT: toolchain.vcpkgRoot,
-    VCPKG_DEFAULT_TRIPLET: VCPKG_TRIPLET,
     PATH: [
       toolchain.mingwBin,
       path.dirname(toolchain.ninja),
@@ -238,6 +227,11 @@ try {
   if (target === "all" || target === "ptpn") {
     if (!fs.existsSync(path.join(paths.ptpnEngine, "CMakeLists.txt"))) {
       throw new Error(`missing engine checkout: ${paths.ptpnEngine} (run \`just setup\`)`);
+    }
+    if (!fs.existsSync(path.join(paths.ptpnEngine, "third_party", "HiGHS", "CMakeLists.txt"))) {
+      throw new Error(
+        `missing nested third_party submodules under ${paths.ptpnEngine} (run \`just setup\`)`,
+      );
     }
     if (toolchain.cxxToolchain === "msvc") buildPtpnMsvc();
     else buildPtpnMingw();

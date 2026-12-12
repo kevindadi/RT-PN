@@ -106,6 +106,7 @@ try {
   log(`elf2tdg CFG: schema ${cfg.cfg_schema_version}, ${cfg.functions.length} functions`);
 
   // ---- 3. TDG -> PTPN + state-space analysis ------------------------------
+  const tdgMermaid = path.join(paths.e2e, "hw.tdg.mmd");
   const ptpnDot = path.join(paths.e2e, "hw.ptpn.dot");
   const scgDot = path.join(paths.e2e, "hw.scg.dot");
   const metricsJson = path.join(paths.e2e, "hw.metrics.json");
@@ -113,9 +114,10 @@ try {
   run(
     ptpn,
     [
-      "tdg",
+      "analyze",
       "-f", ptpnExample,
       "--max-states", "20000",
+      "--export-tdg", tdgMermaid,
       "--export-ptpn", ptpnDot,
       "--export-scg", scgDot,
       "--export-metrics", metricsJson,
@@ -123,18 +125,21 @@ try {
     ],
     { cwd: paths.ptpnEngine },
   );
-  for (const file of [ptpnDot, metricsJson, wcetJson]) requireFile(file);
+  for (const file of [tdgMermaid, ptpnDot, metricsJson, wcetJson]) requireFile(file);
+  if (!fs.readFileSync(tdgMermaid, "utf8").includes("flowchart")) {
+    throw new Error("ptpn analyze --export-tdg did not emit a Mermaid flowchart");
+  }
   const metrics = JSON.parse(fs.readFileSync(metricsJson, "utf8"));
   if (typeof metrics !== "object" || metrics === null) throw new Error("ptpn did not emit metrics JSON");
   log(`ptpn metrics fields: ${Object.keys(metrics).slice(0, 8).join(", ")}`);
 
   // ---- 4. deadlock counterexample ----------------------------------------
-  const deadlockModel = path.join(paths.root, "tests", "fixtures", "ptpn", "deadlock-locks.rtsl");
+  const deadlockModel = path.join(paths.root, "tests", "fixtures", "ptpn", "deadlock-locks.json");
   const deadlockMetrics = path.join(paths.e2e, "deadlock.metrics.json");
   run(
     ptpn,
     [
-      "rtsl",
+      "analyze",
       "-f", deadlockModel,
       "--max-states", "5000",
       "--timeout", "30",
@@ -149,13 +154,13 @@ try {
   }
   log(`deadlock fixture: ${deadlockReport.deadlock_states.length} deadlock state(s)`);
 
-  // ---- 5. pending `measured by llm` + ptpn fill --------------------------
+  // ---- 5. pending timing discovery (`ptpn check`) ------------------------
   const pendingModel = path.join(
-    paths.root,
-    "examples",
-    "ptpn",
+    paths.ptpnEngine,
+    "test",
+    "fixtures",
     "introduction",
-    "demo.rtsl",
+    "demo-pending.json",
   );
   const checkEnvelope = JSON.parse(
     capture(ptpn, ["check", "-f", pendingModel, "--diagnostics", "json"], {
@@ -163,36 +168,19 @@ try {
     }),
   );
   const pending = checkEnvelope.result?.pending_measurements ?? [];
-  if (pending.length === 0) {
-    throw new Error("demo.rtsl should report one pending `measured by llm` task");
+  const fusionPending = pending.find((item) => item.task === "fusion");
+  if (!fusionPending || fusionPending.expected_segments !== 3) {
+    throw new Error("demo-pending.json should report `fusion` with expected_segments === 3");
   }
-  const valuesPath = path.join(paths.e2e, "pending.values.json");
-  fs.writeFileSync(valuesPath, JSON.stringify({ fusion: [[1, 2], [3, 4], [1, 2]] }), "utf8");
-  const fillEnvelope = JSON.parse(
-    capture(
-      ptpn,
-      [
-        "fill",
-        "-f", pendingModel,
-        "--values", valuesPath,
-        "--diagnostics", "json",
-      ],
-      { cwd: paths.ptpnEngine },
-    ),
-  );
-  const patched = fillEnvelope.result?.source ?? "";
-  if (!patched.includes("time") || patched.length === 0) {
-    throw new Error("ptpn fill did not return the patched source");
-  }
-  log(`pending timing fill: ${pending[0].task} -> ${patched.split("\n").length} patched lines`);
+  log(`pending timing check: ${fusionPending.task} (${fusionPending.expected_segments} segments)`);
 
-  // ---- 6. ptpn describe (scheduling policy semantics) ------------------
-  const describeEnvelope = JSON.parse(
+  // ---- 6. ptpn inspect (scheduling policy semantics) ---------------------
+  const inspectEnvelope = JSON.parse(
     capture(
       ptpn,
       [
-        "describe",
-        "-f", path.join(paths.root, "examples", "ptpn", "introduction", "locked.rtsl"),
+        "inspect",
+        "-f", path.join(paths.ptpnEngine, "test", "fixtures", "introduction", "demo.json"),
         "--policy", "fixed_prior_with_restart",
         "--tie", "arbitrary",
         "--diagnostics", "json",
@@ -200,11 +188,11 @@ try {
       { cwd: paths.ptpnEngine },
     ),
   );
-  const description = describeEnvelope.result?.description ?? "";
-  if (describeEnvelope.ok !== true || description.length === 0) {
-    throw new Error("ptpn describe returned no scheduling description");
+  const description = inspectEnvelope.result?.description ?? "";
+  if (inspectEnvelope.ok !== true || description.length === 0) {
+    throw new Error("ptpn inspect returned no scheduling description");
   }
-  log(`describe: ${description.split("\n").length} lines for fixed_prior_with_restart`);
+  log(`inspect: ${description.split("\n").length} lines for fixed_prior_with_restart`);
 
   console.log("\nE2E smoke test passed: elf2tdg + ptpn sidecars are runnable.");
 } catch (error) {

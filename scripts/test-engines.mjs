@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { bin, detectToolchain, ensureDir, exists, paths, run, scratchEnv } from "./lib.mjs";
+import { bin, capture, detectToolchain, ensureDir, exists, paths, run, scratchEnv } from "./lib.mjs";
 
 const toolchain = detectToolchain({ required: true });
 ensureDir(paths.smoke);
@@ -22,37 +22,45 @@ function requireFile(file) {
 }
 
 try {
-  // ---- ptpn: upstream CI smoke sequence -----------------------------------
+  // ---- ptpn: v2.0 TDG JSON CLI smoke sequence -------------------------------
   if (!exists(ptpn)) throw new Error(`missing ${ptpn}; run \`just engines\` first`);
 
   run(
     ptpn,
     [
-      "tdg",
+      "analyze",
       "-f", path.join(paths.root, "examples", "ptpn", "motivating-examples", "hw.json"),
       "--no-analysis",
+      "--export-tdg", out("hw.tdg.mmd"),
       "--export-ptpn", out("hw.ptpn.dot"),
       "--export-wcet", out("hw.wcet.json"),
     ],
     { cwd: paths.ptpnEngine },
   );
+  requireFile(out("hw.tdg.mmd"));
   requireFile(out("hw.ptpn.dot"));
   requireFile(out("hw.wcet.json"));
+  if (!fs.readFileSync(out("hw.tdg.mmd"), "utf8").includes("flowchart")) {
+    throw new Error("ptpn analyze --export-tdg did not emit a Mermaid flowchart");
+  }
 
-  run(ptpn, ["check", "-f", "test/golden/rtsl/appendix.rtsl"], { cwd: paths.ptpnEngine });
-
-  run(
-    ptpn,
-    [
-      "rtsl",
-      "-f", "test/golden/rtsl/appendix.rtsl",
-      "--no-analysis",
-      "--export-tdg", out("appendix.tdg.json"),
-    ],
-    { cwd: paths.ptpnEngine },
+  const checkEnvelope = JSON.parse(
+    capture(ptpn, ["check", "-f", "test/fixtures/introduction/demo-pending.json", "--diagnostics", "json"], {
+      cwd: paths.ptpnEngine,
+    }),
   );
-  requireFile(out("appendix.tdg.json"));
-  run(ptpn, ["tdg", "-f", out("appendix.tdg.json"), "--no-analysis"], { cwd: paths.ptpnEngine });
+  if (checkEnvelope.ok !== true || (checkEnvelope.result?.pending_measurements?.length ?? 0) !== 1) {
+    throw new Error("demo-pending.json should report ok=true with 1 pending measurement");
+  }
+
+  const inspectEnvelope = JSON.parse(
+    capture(ptpn, ["inspect", "-f", "test/fixtures/introduction/demo.json", "--diagnostics", "json"], {
+      cwd: paths.ptpnEngine,
+    }),
+  );
+  if (inspectEnvelope.ok !== true || !(inspectEnvelope.result?.description?.length > 0)) {
+    throw new Error("ptpn inspect returned no semantics description");
+  }
 
   console.log("\nptpn CLI smoke tests passed.");
 

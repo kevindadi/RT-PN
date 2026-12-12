@@ -13,10 +13,20 @@ const command = process.argv[2] ?? "status";
 
 try {
   if (command === "init") {
-    run("git", ["submodule", "sync"], { env: gitTlsEnv });
-    run("git", ["submodule", "update", "--init"], { env: gitTlsEnv });
+    run("git", ["submodule", "sync", "--recursive"], { env: gitTlsEnv });
+    run("git", ["submodule", "update", "--init", "--recursive"], { env: gitTlsEnv });
   } else if (command === "update") {
     run("git", ["submodule", "update", "--remote", "--merge"], { env: gitTlsEnv });
+    run(
+      "git",
+      ["-C", paths.ptpnEngine, "submodule", "update", "--init", "--recursive"],
+      { env: gitTlsEnv },
+    );
+    run(
+      "git",
+      ["-C", paths.elf2tdgEngine, "submodule", "update", "--init", "--recursive"],
+      { env: gitTlsEnv },
+    );
   } else if (command === "status") {
     console.log(capture("git", ["submodule", "status"], { env: gitTlsEnv }));
   } else {
