@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import "@xyflow/react/dist/style.css";
 import {
   Background,
   BackgroundVariant,
@@ -72,7 +73,7 @@ function TaskGraphCard({ data }: NodeProps<TaskFlowNode>) {
       <div className="tm-graph-node-meta">
         <span>
           {data.kind}
-          {data.joinPolicy === "and" ? " · AND-join" : ""}
+          {data.joinPolicy === "and" ? " | AND-join" : ""}
         </span>
         <span className="mono">{data.timingText}</span>
       </div>

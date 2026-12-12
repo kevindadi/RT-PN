@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Check, Cpu, Link2, Lock, Plus, Sparkles, Trash2 } from "lucide-react";
 import { SCHEDULING_POLICIES } from "../Semantics";
+import { TermHelp } from "../i18n/TermHelp";
 import {
   normalizeTaskSegments,
   taskExecutionRange,
@@ -190,7 +191,9 @@ export function ResourceMatrix({
       <section className="wb-panel">
         <div className="wb-panel-heading">
           <div>
-            <h2>Core allocation lanes</h2>
+            <h2>
+              Core allocation lanes <TermHelp term="core_allocation" />
+            </h2>
             <p className="wb-muted">
               Periodic utilization uses sum(WCET / period) per core. Click Explore Allocations to search candidate domains (`core any` or sets) and adopt an optimal assignment.
             </p>

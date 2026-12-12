@@ -8,6 +8,7 @@ import {
   type TaskSpec,
 } from "../model/systemModel";
 import { diagnosticsForTask, highestSeverity, policyCapabilities } from "../model/validate";
+import { TermHelp } from "../i18n/TermHelp";
 import type { TaskRunMetric } from "./TaskInspector";
 
 type SortKey = "id" | "core" | "priority" | "period" | "deadline" | "wcrt";
@@ -274,7 +275,9 @@ export function TaskTable({
               <th>Locks</th>
               <th>Exec ({unitLabel})</th>
               <th>Source</th>
-              <th>WCRT / Slack</th>
+              <th>
+                WCRT / Slack <TermHelp term="wcrt" />
+              </th>
             </tr>
           </thead>
           <tbody>

@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { SegmentEditor } from "./SegmentEditor";
+import { TermHelp } from "../i18n/TermHelp";
 import {
   normalizeTaskSegments,
   type DependencySpec,
@@ -649,7 +650,9 @@ export function TaskInspector({
         </section>
 
         <section className="tm-inspector-group">
-          <h4>Locks &amp; critical sections</h4>
+          <h4>
+            Locks &amp; critical sections <TermHelp term="segments_2l1" />
+          </h4>
           {caps.forbidsLocks && (
             <p className="tm-field-warn">
               Policy {activePolicy.toUpperCase()} forbids locks. Switch to fixed / PIP / PCP / SRP to model lock contention.
