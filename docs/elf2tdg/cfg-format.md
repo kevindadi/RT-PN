@@ -128,8 +128,8 @@ another allocated section. ARM/AArch64 exception-vector sections and RISC-V
 (`b`/`jal`), so vector/trap dispatch becomes reachable without a call edge.
 Executable symbols with recognizable `vector`, `trap` or `exception` names
 (such as `vectors`, `__vector_table`, `trap_entry` or `exception_handler`) are
-also retained. `_init`/`_fini` and libc startup symbols are architecture-level
-roots as well. Every remaining named code symbol and DWARF subprogram entry is
+also retained. `_init`/`_fini` and startup symbols are architecture-level roots
+as well. Every remaining named code symbol and DWARF subprogram entry is
 a general function root rather than an architecture-specific one.
 Computed trap dispatch through `auipc`+`jalr` or a value written to `mtvec`/
 `VBAR` still needs `--reachable-from` or `--all-functions`.
@@ -217,7 +217,7 @@ the information is not lost. Common causes in Rust images are:
   vtable or other runtime computation;
 - calls through a GOT/`.data.rel.ro` slot whose dynamic relocation could not be
   applied;
-- imported libc functions reached through an unresolved GOT slot;
+- imported functions reached through an unresolved GOT slot;
 - calls through opaque async state machines or trait objects that cannot be
   associated with a plausible vtable candidate.
 
@@ -362,13 +362,67 @@ missing metadata falls back to the existing bounded heuristics.
 
 ## JSON document
 
-`cfg_schema_version` is `2.4`.
+`cfg_schema_version` is `2.45`.
 Every document contains image metadata, diagnostics, and the selected
-functions. Version 2.4 adds per-function and per-root WCET metadata. Version
-2.3 adds region-based data-memory latency metadata. Version 2.2 adds
-branch-prediction analysis metadata. Version 2.1 adds data-cache analysis and
-decoded memory-access metadata. Version 2.0 adds instruction-cache analysis
-metadata. Version 1.9 added runtime/API provenance to callback annotations.
+functions. Version 2.45 adds the specific loop `iteration` field to
+infeasible-path conflict records. Version 2.44 adds `calls` listing every group
+of a multi-group cross-function conflict; `call` remains the first group. Version 2.43 adds per-frame call-site addresses to contextual flow-fact metadata. Version 2.42 adds IPET `partitioning` metadata for SESE
+region summaries. Version 2.41 adds store-to-load forwarding metadata
+(`board_profile_pipeline_store_forwarding`, latency and entry count). Version
+2.40 adds data-forwarding metadata
+(`board_profile_pipeline_forwarding`, default latency and override count).
+Version 2.39 adds register-file port metadata
+(`board_profile_pipeline_read_ports` and `write_ports`). Version 2.38 adds
+multi-issue pipeline timing metadata, including
+the configured issue width and per-resource unit counts. Version 2.37 extends
+the pipeline metadata names and deterministic classification to
+generic/bounded AArch64 and RISC-V timing models. Version
+2.36 adds `return_address_stack` metadata, per-block RAS misses and
+`ipet.ras_model`. Version 2.35 adds the `branch_target_buffer`
+metadata, per-block BTB misses and `ipet.btb_model`. Version 2.34 adds the `tournament` branch
+model and its `choice_initial_state` metadata. Version 2.33 adds the configurable `two-level`
+branch model and its `level1_history`/`level2_table` metadata. Version 2.32 adds
+the
+`local-history` branch model. Version 2.31 adds the
+`global-history`/`gshare` branch models and their
+`history_bits`/`initial_history` metadata. Version 2.30 adds the
+branch-prediction `first_execution` policy and the option to model an unknown
+first-execution counter. Version 2.29 adds
+the `interprocedural-state-product` branch model and predictor-state
+propagation through direct calls. Version 2.28 adds the IPET `pipeline_model`
+field and full inter-block pipeline state propagation.
+Version 2.27 adds the `ccg` IPET cache flow model and `cache_ccg`
+summary. Version 2.26 adds the `conflict-graph` aggregate cache model and
+`cache_conflicts` summary. Version 2.25 adds line-split logical-block fields to
+instruction cache lines and the `line-split` IPET cache model. Version 2.24
+adds cache-line persistence metadata. Version 2.23 adds the IPET
+`branch_model` field. Version 2.22 adds
+program-level `pipeline` edge-stall metadata. Version 2.21 adds the IPET
+`cache_model` field. Version 2.20 adds the
+cross-function conflict `call` boundary and per-element `function` fields.
+Version 2.19 adds the conflict enforcement `mode` (`aggregate` or `automaton`).
+Version 2.18 adds infeasible-path conflict records. Version 2.17
+adds optional caller `context` fields to resolved loop, branch and call
+flow-fact records. Version 2.16 adds those records.
+Version 2.15 adds priority-ceiling blocking, per-task lock hold times and
+direct priority-inversion records. Version 2.14 adds per-task
+priorities and fixed-priority response-time bounds. Version 2.13 adds per-task
+work-conserving response-time bounds. Version 2.12 adds the
+discrete-time-expanded feasibility result.
+Version 2.11 adds explicit fork/join link constraints. Version 2.10 adds
+periodic release bounds (`horizon_ns`, `period_ns`, release offset/jitter).
+Version 2.9 adds the Petri state-equation solution,
+task activation bounds, cumulative resource budgets and `max_activations`.
+Version 2.8 adds the layered `system_model` and its coarse system bound.
+Version 2.7 adds multicore
+access-budget interference metadata at program and block level. Version 2.6 records the source of each explicit loop
+bound, including bounds imported from F4/FFX files. Version 2.5 adds IPET solver results, the
+backend name and the flow facts used by the model. Version 2.4 adds per-function
+and per-root WCET metadata. Version 2.3 adds region-based data-memory latency metadata. Version
+2.2 adds branch-prediction analysis metadata. Version 2.1 adds data-cache
+analysis and decoded memory-access metadata. Version 2.0 adds instruction-cache
+analysis metadata. Version 1.9 added runtime/API provenance to callback
+annotations.
 Version 1.8 made the CFG document self-contained: it adds top-level
 `timing`, `roots`, `calls`, `concurrency` and `locks`, all sourced from
 `ProgramCfg`. `roots` records startup/main/ISR/task/callback/
@@ -390,18 +444,49 @@ global data.
 
 ```json
 {
-  "cfg_schema_version": "2.4",
+  "cfg_schema_version": "2.45",
   "image": { "arch": "thumb", "...": "..." },
   "timing": { "models": [], "frequency_domains": [] },
   "wcet": {
-    "model": "cfg-longest-path", "default_loop_bound": 4,
-    "max_states": 20000, "frequency_hz": 168000000,
+    "model": "cfg-ipet", "solver": "microlp", "max_states": 0,
+    "default_loop_bound": 4, "frequency_hz": 168000000,
+    "flow_facts": {
+      "source": "board-profile [wcet] + loops.ff",
+      "default_loop_bound": 4,
+      "bound_nonterminating_loops": true,
+      "loops": [
+        { "header": "0x800013e", "bound": 7, "source": "loops.ff" },
+        { "header": "0x80000d8", "bound": 2, "context": ["main"],
+          "source": "context.ffx" }
+      ],
+      "conflicts": [
+        { "function": "fn:0x8000120", "ordered": false, "applied": true,
+          "mode": "aggregate", "scope": "function",
+          "elements": [
+            { "kind": "block", "source": "bb:0x8000120" },
+            { "kind": "edge", "source": "bb:0x8000124",
+              "target": "bb:0x8000128", "site": "0x8000126" }
+          ],
+          "source": "conflicts.ffx" },
+        { "function": "fn:0x8000138", "ordered": true, "applied": true,
+          "mode": "automaton", "scope": "cross-function",
+          "call": { "callee": "fn:0x80000d8", "block": "bb:0x800013e",
+                    "site": "0x8000140",
+                    "continuation": "bb:0x8000144" },
+          "elements": [
+            { "kind": "block", "function": "fn:0x8000138",
+              "source": "bb:0x8000138" },
+            { "kind": "block", "function": "fn:0x80000d8",
+              "source": "bb:0x80000d8" }
+          ],
+          "source": "cross.ffx" }
+      ]
+    },
     "functions_analyzed": 8, "functions_partial": 8,
     "functions_unbounded": 4, "functions_unknown": 0,
     "roots": [
       { "function": "fn:0x800085c", "kind": "task", "name": "sensor_task",
-        "status": "partial", "cycles": 87.0, "time_ns": 517.86,
-        "path": ["bb:0x800085c", "bb:0x800086a"] }
+        "status": "partial", "cycles": 87.0, "time_ns": 517.86 }
     ],
     "caveats": []
   },
@@ -417,6 +502,16 @@ global data.
     "functions_analyzed": 7, "functions_fallback": 0,
     "branches_analyzed": 59, "branches_fallback": 0, "caveats": []
   },
+  "multicore": {
+    "model": "access-budget", "cores": 4, "core_id": 0,
+    "data_read_interference_cycles": 6,
+    "data_write_interference_cycles": 6,
+    "instruction_fetch_interference_cycles": 2,
+    "functions_analyzed": 19, "blocks_analyzed": 156,
+    "data_read_accesses": 129, "data_write_accesses": 80,
+    "instruction_fetches": 812, "interference_cycles": 3256,
+    "caveats": []
+  },
   "data_cache": {
     "model": "data-lru", "size": 32768, "line_bytes": 32, "ways": 4, "sets": 256,
     "miss_penalty": 20, "write_allocate": true,
@@ -424,7 +519,27 @@ global data.
     "max_states": 128, "memory_accesses": 97, "resolved_memory_accesses": 57,
     "unresolved_memory_accesses": 40, "line_accesses": 57,
     "functions_analyzed": 20, "functions_fallback": 0,
-    "blocks_analyzed": 158, "blocks_fallback": 0, "caveats": []
+    "blocks_analyzed": 158, "blocks_fallback": 0,
+    "persistence": {
+      "model": "data-line-split-lru", "loops_analyzed": 3,
+      "loops_persistent": 1, "persistent_lines": 2,
+      "regions": [
+        { "function": "fn:0x8000138", "header": "bb:0x8000200",
+          "blocks": 4, "lines": ["0x8000200", "0x8000220"] }
+      ],
+      "caveats": []
+    },
+    "caveats": []
+  },
+  "pipeline": {
+    "model": "cortex-m4-edge-context",
+    "edges": [
+      { "function": "fn:0x80000d8", "source": "0x80000e6",
+        "target": "0x80000e8", "site": "0x80000e6", "stall_cycles": 3.0 }
+    ],
+    "caveats": [
+      "Pipeline edge stalls are a fallback for IPET functions where the full inter-block state product is unavailable. IPET propagates the full resource/register pipeline state from function entry through the CFG when a state table is available; call-return edges reset the modeled state and memory dependencies are not propagated."
+    ]
   },
   "pointer_roots": ["0x8000120", "0x800013c"],
   "roots": [
@@ -529,6 +644,132 @@ without a function remain. The omitted count is reported as
 `diagnostics_omitted` (absent when zero). This keeps a `--reachable-from`
 slice from being dominated by unrelated runtime diagnostics.
 
+When `--path-analysis ipet` is selected, each analyzed function also carries
+the solver result. `blocks` lists only positive execution counts, ordered by
+block address:
+
+```json
+"wcet": {
+  "status": "partial",
+  "cycles": 87.0,
+  "time_ns": 517.86,
+  "reason": "incomplete-call-or-control-flow-model",
+  "unresolved_calls": 0,
+  "external_calls": 0,
+  "ipet": {
+    "solver": "microlp",
+    "status": "optimal",
+    "objective": 87.0,
+    "cache_model": "ccg",
+    "cache_ccg": {
+      "model": "instruction-ccg-lru", "sets": 4, "nodes": 12,
+      "edges": 18, "constraints": 38, "caveats": []
+    },
+    "cache_conflicts": {
+      "model": "line-conflict-graph", "sets": 2, "lines": 5,
+      "constraints": 5, "caveats": []
+    },
+    "branch_model": "state-product",
+    "pipeline_model": "state-product",
+    "blocks": [
+      { "block": "bb:0x800085c", "executions": 1 },
+      { "block": "bb:0x800086a", "executions": 1 }
+    ]
+  }
+}
+```
+
+A `partial` IPET objective is an estimate over the resolved inputs, not a safe
+upper bound. When a cache profile is active, `ipet.cache_model` is
+`state-product` for the per-function cache-state product, `ccg` when the
+instruction-cache conflict-graph flow model is used, `conflict-graph` when
+aggregate per-line conflict bounds are used, `line-split` when only the
+per-line first-miss regions apply, or `block-bounds` for the remaining
+fallbacks. The full CCG flow models per-set access sequences, per-line first
+access misses and same-line hits; it is not built for functions with
+call-return edges or unresolved control flow. `cache_ccg` summarizes its
+sets/nodes/edges/constraints. Aggregate conflict bounds can still apply after
+the concrete cache analysis falls back. `cache_conflicts` summarizes those
+bounds. When
+a branch-prediction profile is active, `ipet.branch_model` is
+`state-product` for the concrete per-function predictor-state product,
+`interprocedural-state-product` when the bimodal/global-history/gshare/
+local-history/two-level/tournament predictor state and callee branch costs are
+propagated through direct calls, and `block-bounds` when the
+function falls back to per-block misprediction bounds (unsupported branches,
+analysis state-limit fallback, indirect/unresolved/recursive calls, contextual
+facts, ordered/cross-function automata or product-size overflow). When a BTB
+profile is active, `ipet.btb_model` is `state-product` for the concrete
+set-associative LRU BTB state product or `block-bounds` when the function falls
+back to per-block miss bounds. When a RAS profile is active,
+`ipet.ras_model` is `state-product` for the bounded LIFO stack product or
+`block-bounds` when the function falls back to per-return-block bounds. When a
+pipeline profile is active,
+`ipet.pipeline_model` is `state-product` when IPET propagated the full
+per-function pipeline state table through the CFG, or `edge-context` when only
+first-order edge stalls were available. The top-level `pipeline.model` names
+the selected timing model, for example `cortex-m4-edge-context` or
+`aarch64-bounded-edge-context`. The state product starts with ready
+registers and resources at function entry, carries the exit state across
+edges, and resets on call-return edges; it falls back to edge stalls when the
+table exceeds its per-function state cap or the ordered/cross-function
+automata are selected. When IPET summarizes CFG partitions, `ipet.partitioning` records `model`, the
+number of summarized regions, the number of original blocks hidden in region
+summaries and model caveats. `sese-branch-regions` is the exact state-free
+model: branch-entry SESE regions are solved bottom-up with an entry count of
+one, replaced by a per-entry cost block, and expanded when the parent assigns
+executions to that block. A summarized region whose entry is the function
+entry becomes the new function entry. Fixed per-call-block callee costs are
+included in local region models and the final model. A function version
+analyzed for a call-site-sensitive FFX context has its own partition summary;
+the caveats identify that summary as per-call-site. Recovered call sites
+without a containing basic block do not block either partition model; they
+stay function-level, are not assigned to a region, and keep the result
+`partial` with their count in `unresolved_calls`. Both partition models enforce
+supported branch/call facts and infeasible-path constraints in the final parent
+model; a region that touches a referenced block stays monolithic. The exact
+`sese-branch-regions` model also supports ordered automata, including
+cross-function conflicts: regions avoid every automaton element, loop-reset
+block (including loop-scoped cross-function resets), all cross-function
+call-group boundaries and caller-side pattern elements; the final
+automaton or cross-function product enforces the order. `sese-state-product-regions`
+keeps ordered and cross-function automata monolithic. Unresolved control-flow
+gaps disable partitioning. `sese-state-product-regions`
+is used when a cache, pipeline, branch-prediction, BTB or RAS state product is
+active. It selects a laminar (nested or disjoint) family of branch-entry
+regions that contain no loop header or latch and do not end at a loop header.
+Regions are summarized innermost first: every reachable entry product state
+gets its worst-cost local path to each reachable exit product state, the entry
+and exit states are preserved in the final product graph, and the interior
+product nodes are replaced with state-to-state summary edges. Costs and block
+counts of a nested region are folded into its enclosing summary. A region
+entry state that can reach several exit states may use those exits more freely
+in the final IPET than in a concrete execution; the result is therefore a safe
+upper bound but can exceed the monolithic state-product objective. Regions
+containing loop headers or latches, or ending at a loop header, remain
+monolithic.
+Block execution counts in `ipet.blocks` are expanded back to original block
+IDs; counts inside a state-summarized region describe one worst-cost local path
+per entry/exit state and are diagnostic. Partitioning is capped at 4096 blocks,
+512 regions, 128 entry states and 256 exit states per region, 20,000 local
+product nodes and a bounded scan-work budget; functions outside the eligible
+shape use the monolithic IPET model. The top-level `wcet.flow_facts` object records the loop bounds and
+defaults used by the model, including bounds imported from F4/FFX files and
+conservatively inferred counted-loop bounds; each loop bound carries a
+`source` such as `board-profile [wcet]`, an imported file, or
+`inferred counted loop`. Resolved non-loop FFX facts appear as
+`wcet.flow_facts.branches` (`function`, `site`, `outcome`, `max_count`) and
+`wcet.flow_facts.calls` (`function`, `site`, `max_count`). Contextual entries
+also carry `context_sites` when at least one caller frame selects a call
+instruction; the array is aligned with `context`, with `null` for a
+function-level frame. The IPET backend
+enforces branch edges and call blocks; the longest-path backend records but does
+not enforce non-loop facts and remains a conservative overestimate. Irreducible
+cycles that are not covered by natural loop bounds are reported as `unbounded`
+instead of producing an unsound model. `blocks` is one optimal solution; alternate optima may distribute
+execution counts differently while producing the same objective. See
+[flow-facts.md](flow-facts.md) for F4/FFX resolution and merge rules.
+
 When full debug information is present, each function can also carry the unique
 inlined subroutine ranges found inside it:
 
@@ -559,11 +800,19 @@ inlined Rust functions. It is independent of `--no-cfg-instructions`. See
 |---|---|
 | `image` | architecture, entry, ELF type and available metadata |
 | `timing` | timing models and frequency domains used by block costs |
-| `cache` | instruction-cache model parameters, analysis counts and caveats |
-| `data_cache` | data-cache model parameters, access coverage, analysis counts and caveats |
+| `cache` | instruction-cache model parameters, analysis counts, line-split first-miss regions and caveats |
+| `data_cache` | data-cache model parameters, access coverage, analysis counts, line-split first-miss regions and caveats |
 | `branch_prediction` | branch-prediction model parameters, branch counts and caveats |
+| `branch_target_buffer` | BTB geometry, miss penalty, transfer/function coverage and caveats |
+| `return_address_stack` | RAS geometry, miss penalty, return/function coverage and caveats |
 | `data_memory` | region-based data-memory latency model, access coverage, wait cycles and caveats |
-| `wcet` | CFG longest-path WCET model, per-root results and caveats |
+| `pipeline` | pipeline model parameters and fallback edge stalls: model name, per-edge `source`/`target`/`site` and `stall_cycles`, caveats |
+| `multicore` | access-budget interference model, core topology, charged events, total cycles and caveats |
+| `wcet` | WCET model (`cfg-longest-path` or `cfg-ipet`), backend/solver, flow facts, per-root results and caveats |
+| `system_model` | layered task/place/transition model, concurrency dependencies, activation/periodic/resource budgets, explicit fork/join links, coarse system bound and optional timed feasibility |
+| `system_model.timed` | discrete-time-expanded slot model: status, horizon slots, activation/execution-slot counts and caveats |
+| `system_model.blocking` | priority-ceiling blocking bounds, direct priority inversions and caveats |
+| `system_model.response` | per-task work-conserving or fixed-priority busy-window response bound, included blocking time, deadline/miss flags and caveats |
 | `pointer_roots` | function-pointer addresses recovered from data |
 | `roots` | startup/main/ISR/task/callback/pointer roots with ISR vector and IRQ |
 | `calls` | program call graph: caller, resolved callee or `candidates`, call-site flags and confidence |
@@ -572,11 +821,12 @@ inlined Rust functions. It is independent of `--no-cfg-instructions`. See
 
 When an instruction-cache profile is active, each block can carry a `cache`
 object with the number of fetch-line accesses, minimum/maximum modeled misses,
-the number of cache states reaching the block, and per-line hit/miss ranges.
-Each line also has a `classification`: `always-hit`, `always-miss` or `may-hit`
-across the modeled entry states. The model assumes a cold cache at each
-function entry and can conservatively invalidate state across call-return
-edges.
+the number of cache states reaching the block, and per-line logical-block
+records. Each line record has `line` (the cache-line start), `first_address`,
+`size` and `instructions` for the split instruction fragment, `accesses`, and
+a `classification`: `always-hit`, `always-miss` or `may-hit` across the modeled
+entry states. The model assumes a cold cache at each function entry and can
+conservatively invalidate state across call-return edges.
 
 When a data-cache profile is active, each block can carry a `data_cache`
 object with decoded, resolved and unresolved memory-access counts, modeled
@@ -603,7 +853,38 @@ fallback flag, and one outcome per successor. Each outcome records its actual
 direction (`taken` or `not-taken`), the branch-level predicted direction
 (`taken`, `not-taken` or `mixed`), and its own misprediction range. An outcome's
 `predicted` value is the direction the predictor chose, not whether that
-particular successor was selected.
+particular successor was selected. The `global-history` model indexes one
+shared two-bit pattern table from a global branch-history register; `gshare`
+XORs the history with branch-PC bits; `local-history` keeps a local history
+register per branch site and indexes the table by branch and local history.
+`two-level` selects a global or local level-1 history register and a global or
+per-address level-2 table. `tournament` combines global-history and
+local-history component predictions with per-branch choice counters.
+Program-level metadata records `history_bits` and `initial_history` for history
+models, `level1_history`/`level2_table` for `two-level`, and
+`choice_initial_state` for `tournament`. `first_execution =
+"unknown"` applies to unexecuted pattern-table entries; the history register
+still starts from `initial_history`. For counter-based models, IPET may replace
+the per-call callee branch bound with an interprocedural summary: each callee is
+analyzed branch-only from the caller's concrete predictor state, and every
+feasible exit state keeps the maximum branch cost of the callee paths ending
+there. The caller product applies that cost at the call edge and continues from
+the resulting predictor state. When `first_execution = "unknown"` is selected,
+the program-level branch metadata carries `first_execution: "unknown"`; each
+unexecuted branch site is evaluated against all four possible two-bit counters,
+the worst modeled misprediction is kept, and every resulting counter remains a
+possible successor state until that site's first execution makes it concrete.
+
+When a BTB profile is active, a block ending in a modeled taken conditional
+branch or jump carries a `btb` object with minimum/maximum misses, the number
+of BTB states reaching the block and a fallback flag. Fallthrough fetches,
+calls and returns do not probe the BTB. The block `cycles` range includes the
+BTB miss penalty.
+
+When a return-address-stack profile is active, function return blocks carry a
+`ras` object with minimum/maximum RAS misses, the number of stack states
+reaching the block and a fallback flag. The block `cycles` range includes the
+RAS return miss penalty.
 
 When per-region data-memory timing is active, each block with data accesses
 can carry a `data_memory` object. It records resolved, unresolved, mapped and
@@ -611,6 +892,23 @@ unmapped access counts, read and write wait cycles, and a per-region breakdown
 with region name, kind, access count, bytes, and read/write wait cycles. An
 access spanning multiple regions is split at boundaries and can appear in more
 than one region. Wait cycles are included in block `cycles`.
+
+When an in-order pipeline profile is active, the document carries a
+`pipeline` object with one entry for each CFG edge that has a positive
+inter-block stall. The stall is computed by scheduling the target block with
+the source block's local pipeline exit state and subtracting the target's
+ready-entry local cost. These edge entries are a fallback: for `ipet`, the
+analyzer precomputes a per-function table of reachable pipeline entry states
+and their block cost/exit state. IPET's state product then carries the actual
+resource/register readiness across CFG edges, including loop-carried state,
+and charges the state-dependent pipeline cost instead of the edge stall.
+Call-return edges reset the modeled state because the callee's pipeline state
+is not part of the caller summary. The table is capped per function; when the
+cap is exceeded, or a non-state-product solver is selected, IPET falls back to
+the first-order edge stalls. Memory dependencies, exception entry and
+cross-function pipeline history are not modeled. The pipeline timing model
+remains `statistical`; `longest-path` does not apply inter-block pipeline
+state.
 
 When a WCET profile is active, every analyzed function carries a `wcet`
 object with a `status` (`bounded`, `partial`, `unbounded` or `unknown`),
@@ -620,6 +918,21 @@ object records the model configuration, aggregate function counts and one
 result per execution root. A partial result has a finite estimate but
 incomplete inputs; an unbounded result has no finite estimate. Paths contain
 local block IDs, including repeated blocks for loop iterations.
+
+When a WCET profile is active, the document also carries a layered
+`system_model`. It converts each concurrent execution root into a task, emits
+one analyzed-core place plus ready/done places and one `execute` transition per
+task, records spawn/join/await/callback dependencies, and reports a coarse
+`analyzed-core-activation-bounds` bound. It solves the state-equation ILP
+relaxation with `microlp`; the total-work bound is separate from
+`system_model.response`, which carries per-task work-conserving or
+fixed-priority response bounds. Configured `[system]` locks add
+`system_model.blocking` with priority-ceiling bounds and direct
+priority-inversion records; response entries then include `blocking_ns`.
+Exact reachability and a full timed state-class model are not solved yet. With
+`[system]`, task activation bounds and cumulative resource-budget constraints
+are included. See [layered-model.md](layered-model.md) for the model and
+assumptions.
 
 These fields are CFG-native. They are populated from function CFGs and runtime
 analysis facts; serializing the CFG JSON is self-contained. `calls`,
@@ -634,7 +947,7 @@ analysis facts; serializing the CFG JSON is self-contained. `calls`,
 | `address`, `size` | linked virtual address and byte size |
 | `instructions` | full instruction list with raw bytes and control-flow flags |
 | `calls` | call sites owned by this block |
-| `cycles` | static instruction-cost sum, or local resource/dependency pipeline schedule when the Cortex-M4 pipeline profile is active; includes profile fetch wait states, instruction-/data-cache miss penalties, data-memory wait cycles and branch misprediction penalties |
+| `cycles` | static instruction-cost sum, or local resource/dependency pipeline schedule when an in-order pipeline profile is active; includes profile fetch wait states, instruction-/data-cache miss penalties, data-memory wait cycles, branch misprediction penalties and multicore interference budgets |
 | `terminator` | `fallthrough`, `call`, `noreturn-call`, `return`, `branch`, `jump`, `unresolved` |
 | `noreturn` | `api` or `control-flow` when the function cannot return; absent otherwise |
 | `instructions[].source` | per-instruction file/line/column when DWARF provides it |
@@ -644,6 +957,7 @@ analysis facts; serializing the CFG JSON is self-contained. `calls`,
 | `data_cache` | per-block resolved/unresolved access counts, data-line hit/miss ranges, entry-state count and fallback flag |
 | `branch_prediction` | conditional-branch site, per-successor prediction outcomes, misprediction range, entry-state count and fallback flag |
 | `data_memory` | per-block access coverage, read/write wait cycles and per-region breakdown |
+| `multicore` | per-block charged reads/writes/fetches and added interference cycles |
 | `instructions[].memory_accesses` | explicit data-memory operands with kind, address resolution, width and addressing fields |
 
 Functions that have no machine code in the image are still selectable and
@@ -697,8 +1011,8 @@ target is treated as terminating because executing the call cannot return.
 Functions are classified in two ways:
 
 - `api` — a recognized noreturn symbol or ABI entry point, including C
-  `abort`/`_exit`/`exit`, `pthread_exit`, `longjmp`, assertion and stack-check
-  failures, C++ `std::terminate`/`__cxa_throw`/`_Unwind_Resume`, Rust
+  `abort`/`_exit`/`exit`, `longjmp`, assertion and stack-check failures, C++
+  ABI termination/unwind helpers (`__cxa_throw`, `_Unwind_Resume`), Rust
   `core::panicking::*` entry points, allocation failure handlers, and embedded
   system-reset/fatal APIs;
 - `control-flow` — the recovered CFG has no path back to the caller. This
@@ -776,3 +1090,125 @@ asserts that the CFG validates.
   relinking or address changes.
 - Function selection by name requires symbols, unless DWARF provided the name;
   stripped images can still be selected by address.
+- IPET remains per-function, but contextual flow facts select caller-chain
+  function versions: callee summaries are selected per call chain and
+  function-level WCET is the maximum over analyzed contexts. Context enumeration
+  is bounded (depth 16, 64 contexts per function, 4096 per program); overflow
+  falls back to a conservative context-insensitive model and marks affected
+  results `partial`. Flow facts come from `[wcet]`, imported F4/FFX files or
+  conservative counted-loop inference. FFX branch/call facts are enforced as
+  edge/block constraints in matching contexts. Unordered infeasible-path
+  conflicts are enforced when their elements share one function and are either
+  outside loops, within one non-nested loop, or span mixed loop/non-loop,
+  nested or disjoint loops at invocation scope (binary presence indicators with
+  a `sum <= n - 1` cap). A numeric or last iteration scope uses a product
+  presence automaton over the selected loop iteration; inside elements are
+  tracked only there while outside elements are tracked across the invocation.
+  An all-iteration scope uses the common-loop aggregate when available,
+  otherwise a presence automaton resetting inside elements per iteration and
+  retaining outside elements across the invocation. Cross-function unordered
+  conflicts use presence for caller elements and non-empty call groups; a group
+  must match within one callee invocation. A loop-scoped conflict resets
+  presence at each loop entry and spans its iterations; numeric/last iterations
+  track inside items in the selected iteration, all-iteration scopes reset them
+  every iteration, and outside items span the invocation. Ordered conflicts use
+  aggregate
+  constraints when reachability forces the declared order (function-scope
+  acyclic order or per-iteration loop-body order); structurally impossible
+  sequences add no constraint. Cross-iteration ordered conflicts use a product
+  IPET with a sequence-progress automaton: function scope spans the whole
+  invocation, loop scope resets on entry, and iteration scope resets on entry
+  and each backedge. Cross-function ordered conflicts with one or more direct
+  `<call>` groups use a product that inlines each selected callee; each group's
+  callee elements must match within one invocation, the callee summary remains
+  the cost bound, and a multi-group automaton preserves group order. A
+  loop-scoped cross-function conflict uses `scope: "loop"` with `loop_header`;
+  its caller-side elements and call boundaries must stay in the declaring
+  function's loop, and progress resets on loop entry or, for iteration scope,
+  every backedge. Ordered conflicts may use nested `<loop>` contexts: the
+  innermost declared loop containing every caller event is selected, lifting to
+  an enclosing declared loop when events span child loops, and an iteration
+  context pins its declaring loop. If no declared loop contains all caller
+  events but some touch a declared loop, a no-iteration ordered conflict uses
+  function scope. Numeric, last and all-iteration scopes keep their selected
+  loop and let outside events match before/after it. A numeric
+  `<iteration number="N">`
+  cross-function conflict
+  additionally records `iteration: N` and checks only the selected 1-based
+  iteration; `iteration: -1` is the last iteration. Numeric iteration scopes
+  apply to same-function and cross-function ordered conflicts. The `calls`
+  array records every group, with `call` retaining the first group. Product
+  states that cannot reach a function exit are pruned so dead circulations
+  cannot inflate the objective. The product is capped; exceeding the cap makes
+  the function `unknown`.
+  Nested-group, repeated-call-site, ambiguous-call-site and duplicate-edge
+  conflicts are ignored with warnings; numeric iterations above 256 are also
+  ignored conservatively.
+  When LRU instruction/data-cache profiles are active, the IPET backend builds
+  a per-function product with the concrete cache states, replaces the per-block
+  worst-case miss penalty with the modeled misses on each product state, and
+  records `ipet.cache_model = "state-product"`. The model assumes a cold cache
+  at function entry and resets it on call-return edges; it requires
+  `invalidate_on_call = true`, a complete cache analysis and, for the data
+  cache, no unresolved memory accesses. When the cache-state product is
+  unavailable (ordered/cross-function automata or product overflow), IPET
+  builds a full instruction-cache CCG when the function has no call-return
+  edges or unresolved control flow. Each cache set gets a source, a sink, and
+  one node per `(basic block, cache line)` access. Edges connect consecutive
+  accesses in CFG order, including across blocks that do not touch the set;
+  loops recirculate flow. Node throughput equals IPET block executions times
+  line accesses, and source/sink flow is one. Incoming flow from the same line
+  is a guaranteed hit; other incoming flow is conservatively a miss. The
+  resulting per-node miss terms replace the block-level cache penalty.
+  `ccg` records this model and `cache_ccg` reports the applied set/node/edge
+  and constraint counts.
+
+  For data cache, functions with call-return edges, or when CCG results are
+  unavailable, IPET splits each block's cache cost into per-cache-line logical
+  blocks. A per-line conflict bound limits a line to one miss per loop entry
+  plus one potential eviction per access to another line in the same cache
+  set: `line-misses <= entries + conflicting-line-accesses`. This bound remains
+  valid when the concrete cache analysis falls back. Separately, the concrete
+  state graph can prove per-line first-miss when the modeled loop never evicts
+  a line after it is loaded; that permits the tighter
+  `line-misses <= entries` even when the loop's total set working set exceeds
+  the associativity. Non-persistent lines keep per-line block bounds.
+  `conflict-graph` records aggregate conflict constraints, `line-split` a
+  first-miss-only model, and `block-bounds` the fallback when no eligible loop
+  exists, data accesses are unresolved or the model is too large.
+  `cache_conflicts` reports the aggregate set/line/constraint counts.
+  Branch-prediction
+  state IPET follows concrete predictor states from the configured initial
+  state when the branch analysis completes, charging the
+  actual predicted/actual edge outcome instead of the per-block maximum;
+  unsupported branches, analysis fallback, ordered/cross-function automata or
+  product-size overflow keep `branch_model = "block-bounds"`. For counter-based
+  branch models, direct, statically resolved calls use branch-only callee
+  summaries to carry predictor state and callee branch costs through call
+  edges, including nested calls; indirect, unresolved or recursive calls,
+  contextual facts and summary/state caps fall back to the per-function or
+  per-block model.
+  With `first_execution = "unknown"`, the first access to each pattern-table
+  entry considers all four possible counters and keeps the worst outcome; later
+  accesses use the resulting concrete counter. `global-history` (GAg) and
+  `gshare` track a global history register and shared pattern table, including
+  across direct calls; local-history, two-level and tournament predictors are
+  also modeled. The BTB is a separate set-associative state product for
+  intra-function taken branches and jumps; call/return targets, indirect call
+  targets and cross-function replacement are not modeled. The RAS models a
+  per-function bounded LIFO with one symbolic caller entry, push/pop call-return
+  edges and return-block hits; recursive nesting and cross-function stack
+  occupancy are not modeled. Full inter-block
+  pipeline state is integrated into the IPET state product when the
+  per-function state table is available, with first-order edge stalls as the
+  fallback for ordered/cross-function automata, state-cap overflow or
+  non-state-product solvers. The pipeline timing model remains `statistical`
+  and is rejected by `--require-safe`.
+  Conditional or multi-target call sites and F4 non-loop
+  directives are ignored conservatively. Irreducible
+  cycles are unbounded, non-terminating bounded loops are `partial`, and a
+  `partial` objective is not a safe upper bound. Multicore interference uses an explicit access budget; arbitration
+  schedules, shared caches, DMA and concurrency are not modeled. The layered
+  `system_model` is an activation/resource-budget state-equation relaxation
+  plus response, blocking and slot-based feasibility analyses, not a
+  scheduler or exact-reachability analysis.
