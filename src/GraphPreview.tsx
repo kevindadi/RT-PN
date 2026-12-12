@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -11,7 +11,10 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
+import { Maximize2 } from "lucide-react";
 
+import { CodeStage } from "./CodeStage";
+import { useI18n } from "./i18n/context";
 import type { Graph } from "./types";
 
 type GraphNodeData = {
@@ -48,8 +51,6 @@ function layoutGraph(graph: Graph): Map<number, { x: number; y: number }> {
   const positions = new Map<number, { x: number; y: number }>();
   if (count === 0) return positions;
 
-  // PTPNs are bipartite: places on the left, transitions on the right. A
-  // layered BFS on a cyclic net produces a much noisier preview.
   if (graph.title.toLowerCase().includes("ptpn")) {
     const places = graph.nodes
       .map((node, index) => ({ node, index }))
@@ -145,15 +146,8 @@ function shortLabel(label: string): string | undefined {
   return first.length > 24 ? `${first.slice(0, 23)}...` : first;
 }
 
-interface GraphPreviewProps {
-  graph: Graph;
-  title: string;
-  footer: string;
-  onClose: () => void;
-}
-
-export function GraphPreview({ graph, title, footer, onClose }: GraphPreviewProps) {
-  const { nodes, edges } = useMemo(() => {
+function useFlowGraph(graph: Graph) {
+  return useMemo(() => {
     const positions = layoutGraph(graph);
     const flowNodes: FlowNode[] = graph.nodes.map((node, index) => ({
       id: String(index),
@@ -174,7 +168,7 @@ export function GraphPreview({ graph, title, footer, onClose }: GraphPreviewProp
       label: shortLabel(edge.label),
       type: "smoothstep",
       markerEnd: { type: MarkerType.ArrowClosed, color: "#8ca9c8" },
-      style: { stroke: "#b9d3ec", strokeWidth: 2.3 },
+      style: { stroke: "#b9d3ec", strokeWidth: 2.2 },
       labelStyle: { fill: "#7c8ca8", fontSize: 10 },
       labelBgStyle: { fill: "#0b1422", fillOpacity: 0.9 },
       labelBgPadding: [5, 2],
@@ -182,6 +176,98 @@ export function GraphPreview({ graph, title, footer, onClose }: GraphPreviewProp
     }));
     return { nodes: flowNodes, edges: flowEdges };
   }, [graph]);
+}
+
+export function InlineGraphStage({
+  graph,
+  doc,
+  stageKey,
+  onFullscreen,
+}: {
+  graph: Graph | null;
+  doc: string;
+  stageKey: string;
+  onFullscreen?: () => void;
+}) {
+  const { m } = useI18n();
+  const hasGraph = Boolean(graph && graph.nodes.length > 0);
+  const [tab, setTab] = useState<"visual" | "text">(hasGraph ? "visual" : "text");
+  const activeTab = tab === "visual" && !hasGraph ? "text" : tab;
+  const { nodes, edges } = useFlowGraph(graph ?? { title: "", nodes: [], edges: [] });
+
+  return (
+    <div className="wb-document">
+      <div className="wb-analysis-actions">
+        <nav className="wb-subnav wb-subnav-inline" aria-label="Graph view mode">
+          {hasGraph && (
+            <button
+              type="button"
+              aria-current={activeTab === "visual" ? "page" : undefined}
+              onClick={() => setTab("visual")}
+            >
+              {m.ptpn.inlineGraphTabVisual} ({graph!.nodes.length})
+            </button>
+          )}
+          <button
+            type="button"
+            aria-current={activeTab === "text" ? "page" : undefined}
+            onClick={() => setTab("text")}
+          >
+            {m.ptpn.inlineGraphTabText}
+          </button>
+        </nav>
+        {hasGraph && onFullscreen && activeTab === "visual" && (
+          <button type="button" className="wb-button" onClick={onFullscreen}>
+            <Maximize2 size={14} /> {m.ptpn.inlineGraphFullscreenBtn}
+          </button>
+        )}
+      </div>
+
+      {activeTab === "visual" && hasGraph ? (
+        <div className="wb-inline-flow-canvas">
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={nodeTypes}
+            fitView
+            fitViewOptions={{ padding: 0.08, maxZoom: 1.2 }}
+            minZoom={0.18}
+            maxZoom={2.5}
+            proOptions={{ hideAttribution: true }}
+            style={{ background: "#081222" }}
+            onInit={(instance) => {
+              window.setTimeout(
+                () => instance.fitView({ padding: 0.08, maxZoom: 1.2 }),
+                40,
+              );
+            }}
+          >
+            <Background
+              variant={BackgroundVariant.Dots}
+              gap={22}
+              size={1}
+              color="#1d3350"
+            />
+            <Controls showInteractive={false} />
+          </ReactFlow>
+        </div>
+      ) : (
+        <CodeStage doc={doc} stageKey={stageKey} />
+      )}
+    </div>
+  );
+}
+
+interface GraphPreviewProps {
+  graph: Graph;
+  title: string;
+  footer: string;
+  onClose: () => void;
+}
+
+export function GraphPreview({ graph, title, footer, onClose }: GraphPreviewProps) {
+  const { m } = useI18n();
+  const { nodes, edges } = useFlowGraph(graph);
 
   return (
     <div className="preview-backdrop" onMouseDown={onClose}>
@@ -192,8 +278,8 @@ export function GraphPreview({ graph, title, footer, onClose }: GraphPreviewProp
             <div className="preview-title">{title}</div>
           </div>
           <div className="preview-footer-label">{footer}</div>
-          <button className="btn ghost" onClick={onClose}>
-            CLOSE
+          <button type="button" className="wb-button" onClick={onClose}>
+            {m.common.close}
           </button>
         </div>
         <div className="preview-canvas">
@@ -203,13 +289,11 @@ export function GraphPreview({ graph, title, footer, onClose }: GraphPreviewProp
             nodeTypes={nodeTypes}
             fitView
             fitViewOptions={{ padding: 0.05, maxZoom: 1.2 }}
-            minZoom={0.28}
+            minZoom={0.22}
             maxZoom={2.5}
             proOptions={{ hideAttribution: true }}
             style={{ background: "#081222" }}
             onInit={(instance) => {
-              // Custom node dimensions settle after the first paint; fit again
-              // once the browser has measured them.
               window.setTimeout(
                 () => instance.fitView({ padding: 0.05, maxZoom: 1.2 }),
                 40,
@@ -237,8 +321,8 @@ interface SvgPreviewProps {
   onClose: () => void;
 }
 
-/** Static preview image rendered from the Graphviz SVG output. */
 export function SvgPreview({ svg, title, footer, onClose }: SvgPreviewProps) {
+  const { m } = useI18n();
   const source = useMemo(
     () => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
     [svg],
@@ -252,8 +336,8 @@ export function SvgPreview({ svg, title, footer, onClose }: SvgPreviewProps) {
             <div className="preview-title">{title}</div>
           </div>
           <div className="preview-footer-label">{footer}</div>
-          <button className="btn ghost" onClick={onClose}>
-            CLOSE
+          <button type="button" className="wb-button" onClick={onClose}>
+            {m.common.close}
           </button>
         </div>
         <div
@@ -276,5 +360,3 @@ export function SvgPreview({ svg, title, footer, onClose }: SvgPreviewProps) {
     </div>
   );
 }
-
-

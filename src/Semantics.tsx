@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
+import { CheckCircle2, Play, RefreshCw } from "lucide-react";
 
+import { useI18n } from "./i18n/context";
+import { TermHelp } from "./i18n/TermHelp";
 import { Mermaid } from "./Mermaid";
 import type { SweepEntry } from "./types";
 
@@ -65,13 +68,13 @@ export const SCHEDULING_POLICIES: SchedulingPolicy[] = [
   },
   {
     id: "rm",
-    label: "Rate monotonic",
+    label: "Rate monotonic (RM)",
     family: "static priority (derived)",
     orderRule: "priority(t) = ordered by period p_t (shorter p_t -> higher priority)",
     clocks: "x0, h_t, w_t",
     extraState: [],
     firing: [
-      "Priorities are recomputed at lowering; the firing rule is the resume-style fixed-priority rule.",
+      "Priorities are recomputed from task periods at lowering; resume-style fixed-priority firing.",
       "The model's declared priority field is ignored.",
     ],
     locks: "fixed-priority suspension semantics.",
@@ -80,13 +83,13 @@ export const SCHEDULING_POLICIES: SchedulingPolicy[] = [
   },
   {
     id: "dm",
-    label: "Deadline monotonic",
+    label: "Deadline monotonic (DM)",
     family: "static priority (derived)",
     orderRule: "priority(t) = ordered by relative deadline D_t (shorter D_t -> higher priority)",
     clocks: "x0, h_t, w_t",
     extraState: [],
     firing: [
-      "Priorities are recomputed at lowering; resume-style fixed-priority firing.",
+      "Priorities are recomputed from relative deadlines at lowering; resume-style fixed-priority firing.",
       "The model's declared priority field is ignored.",
     ],
     locks: "fixed-priority suspension semantics.",
@@ -101,11 +104,11 @@ export const SCHEDULING_POLICIES: SchedulingPolicy[] = [
     clocks: "x0, h_t, w_t",
     extraState: ["lock ownership L(m) subset T derived from the marking"],
     firing: [
-      "Lock owners inherit the priority of the blocked tasks; E_pri is computed from effective priorities.",
+      "Lock owners inherit the priority of blocked higher-priority tasks; E_pri is computed from effective priorities.",
       "Firing re-derives ownership and the effective priorities of the new state class.",
     ],
     locks: "mutex only; spin sections stay non-suspendable. Requires task_place_capacity = 1.",
-    restrictions: "one in-flight job per task; protocol is defined on the uniprocessor case.",
+    restrictions: "one in-flight job per task.",
     tieSensitive: true,
   },
   {
@@ -116,8 +119,8 @@ export const SCHEDULING_POLICIES: SchedulingPolicy[] = [
     clocks: "x0, h_t, w_t",
     extraState: ["static lock ceilings", "system ceiling Gamma = max ceiling of locked resources"],
     firing: [
-      "Ceiling-based admission gates which structurally enabled transitions may run.",
-      "Transitive inheritance raises the owner priority; canonicalization keeps the zone exact.",
+      "Ceiling-based admission gates which structurally enabled transitions may acquire locks.",
+      "Prevents chained blocking and single-core mutex deadlocks.",
     ],
     locks: "mutex only, task_place_capacity = 1, one in-flight job per task.",
     restrictions: "classical protocol is uniprocessor; multi-core support is guarded.",
@@ -127,12 +130,12 @@ export const SCHEDULING_POLICIES: SchedulingPolicy[] = [
     id: "srp",
     label: "Stack resource policy (SRP)",
     family: "static priority + lock protocol",
-    orderRule: "start gate: fire only if priority(t) > Gamma; no priority inheritance",
+    orderRule: "start gate: fire only if priority(t) > Gamma; no runtime priority inheritance needed",
     clocks: "x0, h_t, w_t",
     extraState: ["static lock ceilings", "global system ceiling Gamma"],
     firing: [
-      "No owner priority inflation: admission is controlled solely by the system-ceiling gate.",
-      "Scheduling decisions branch on the admissible selected active set.",
+      "Preemption admission is gated at job start by the global system ceiling.",
+      "Guarantees deadlock freedom and at-most-one critical-section block on a core.",
     ],
     locks: "mutex only, task_place_capacity = 1, one in-flight job per task.",
     restrictions: "classical protocol is uniprocessor; multi-core support is guarded.",
@@ -140,18 +143,18 @@ export const SCHEDULING_POLICIES: SchedulingPolicy[] = [
   },
   {
     id: "edf",
-    label: "Earliest deadline first (job-clock EDF)",
+    label: "Earliest deadline first (EDF)",
     family: "dynamic priority (job-clock)",
     orderRule: "E_pri = { t  in  E_struct | absolute deadline d_t is minimal among released jobs }",
-    clocks: "x0, r_i (per-job release), h_t, w_t; clock layout includes release clocks",
+    clocks: "x0, r_i (per-job release), h_t, w_t",
     extraState: ["one in-flight job per task", "per-job release clock r_i"],
     firing: [
-      "Time elapse observes r_i; firing selects the branch with the earliest absolute deadline.",
+      "Time elapse observes r_i; firing dispatches the job with the earliest absolute deadline.",
       "Tied deadlines are enumerated as separate scheduling branches.",
     ],
     locks: "unsupported: EDF models must not use locks.",
     restrictions:
-      "statically partitioned multi-core: cores_per_cpu = 1, one in-flight job/task, no locks, no dependency-driven releases; positive explicit/implicit deadline required.",
+      "statically partitioned multi-core: cores_per_cpu = 1, one in-flight job/task, no locks, no dependency-driven releases.",
     tieSensitive: true,
   },
   {
@@ -162,8 +165,8 @@ export const SCHEDULING_POLICIES: SchedulingPolicy[] = [
     clocks: "x0, r_i (per-job release), h_t, w_t",
     extraState: ["per-job release clock r_i"],
     firing: [
-      "Non-preemptive FIFO: arrival-order branches per core; the running job keeps the core.",
-      "Time elapse and firing are ordered by the release clocks.",
+      "Non-preemptive FIFO: arrival-order branches per core; running job holds the core until completion.",
+      "Time elapse and firing are ordered by release clocks.",
     ],
     locks: "unsupported: FIFO models must not use locks.",
     restrictions:
@@ -172,18 +175,18 @@ export const SCHEDULING_POLICIES: SchedulingPolicy[] = [
   },
   {
     id: "llf",
-    label: "Least laxity first (event-driven)",
+    label: "Least laxity first (event-driven LLF)",
     family: "dynamic priority (laxity clock)",
     orderRule: "E_pri = { t  in  E_struct | laxity chi_t = D_t - now - remaining_work_t is minimal }",
     clocks: "x0, chi_i (laxity), h_t; deterministic segments only",
     extraState: ["laxity clocks chi_i", "deterministic (zero-width) execution segments"],
     firing: [
-      "Event-driven LLF: priority is recomputed from the laxity clock at each event.",
-      "This is not classical continuous-time LLF; segments must be deterministic.",
+      "Event-driven LLF: priority is recomputed from the laxity clock at each discrete event.",
+      "Segments must be deterministic (min == max).",
     ],
     locks: "unsupported: LLF models must not use locks.",
     restrictions:
-      "statically partitioned multi-core: cores_per_core = 1, one in-flight job/task, no locks or dependency-driven releases; deterministic segments required.",
+      "statically partitioned multi-core, one in-flight job/task, no locks or dependencies; deterministic segments required.",
     tieSensitive: true,
   },
 ];
@@ -329,149 +332,167 @@ export function SemanticsStage({
   onRunSweep: () => void;
   onAdoptPolicy?: (policyId: string) => void;
 }) {
+  const { s } = useI18n();
+
   return (
-    <div className="semantics">
-      <header className="semantics-hero">
-        <div className="sem-eyebrow">FORMAL SCHEDULING SEMANTICS</div>
-        <h2 className="semantics-title">{policy.label}</h2>
-        <div className="semantics-badges">
-          <span className="sem-badge">{policy.family}</span>
-          <span className="sem-badge math">{policy.id}</span>
-          {policy.tieSensitive && <span className="sem-badge">tie-sensitive</span>}
-        </div>
-        <p className="semantics-lede">
-          The analyzer explores the state-class reachability graph of the lowered PTPN and
-          branches on every admissible scheduling decision of the selected policy.
-        </p>
-      </header>
-
-      <section className="sem-diagram">
-        <div className="sem-diagram-head">
-          <div className="sem-eyebrow">FORMAL STATE | MERMAID</div>
-          <h3>State-class definition</h3>
-        </div>
-        <Mermaid chart={stateChart(policy)} />
-      </section>
-
-      <section className="sem-diagram">
-        <div className="sem-diagram-head">
-          <div className="sem-eyebrow">FIRING SEMANTICS | MERMAID</div>
-          <h3>Time elapse to structural enabling to priority filter to fire to canonicalize</h3>
-        </div>
-        <Mermaid chart={firingChart(policy)} />
-      </section>
-
-      <div className="sem-notes">
-        <article className="sem-note">
-          <h3>PREEMPTION &amp; LOCKS</h3>
-          <p>{policy.locks}</p>
-          <p className="sem-note-mono">{policy.clocks}</p>
-        </article>
-        <article className="sem-note">
-          <h3>FIRING NOTES</h3>
-          <ul>
-            {policy.firing.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ul>
-        </article>
-        <article className="sem-note">
-          <h3>RESTRICTIONS</h3>
-          <p>{policy.restrictions}</p>
-        </article>
-      </div>
-
-      <SemanticsAnimation policy={policy} />
-
-      <section className="sem-sweep">
-        <div className="sem-sweep-head">
+    <div className="wb-document">
+      {/* 1. Hero Multi-Policy Benchmark (Promoted from bottom to top!) */}
+      <section className="wb-panel">
+        <div className="wb-panel-heading">
           <div>
-            <div className="sem-eyebrow">POLICY SWEEP</div>
-            <h3>Cross-policy comparison</h3>
+            <h2>
+              {s.ptpnSub.sweepCardTitle} <TermHelp term="scheduling_policy" />
+            </h2>
+            <p className="wb-muted">
+              {s.ptpnSub.sweepCardDesc} (tie={tie}, limit={sweepBudget.maxStates.toLocaleString("en-US")}{" "}
+              states / {sweepBudget.timeoutSecs || "inf"}s)
+            </p>
           </div>
           <button
-            className="btn small accent"
+            type="button"
+            className="wb-button wb-primary"
             disabled={!canSweep || sweepBusy}
             onClick={onRunSweep}
           >
+            {sweepBusy ? <RefreshCw size={14} className="spin" /> : <Play size={14} />}
             {sweepBusy
-              ? `RUNNING ${sweepProgress.done}/${sweepProgress.total}`
-              : "RUN SWEEP"}
+              ? `${s.ptpnSub.sweepRunningBtn} ${sweepProgress.done}/${sweepProgress.total}`
+              : s.ptpnSub.sweepRunBtn}
           </button>
         </div>
-        <p className="sem-sweep-note">
-          Runs the loaded model once per policy with the current tie mode
-          <span className="math"> {tie}</span>, bounded to{" "}
-          <span className="math">{sweepBudget.maxStates.toLocaleString()}</span> states and{" "}
-          <span className="math">{sweepBudget.timeoutSecs || "inf"} s</span> per policy. The
-          selected policy above is not changed.
-        </p>
-        {sweep.length === 0 ? (
-          <div className="faint">
-            {sweepBusy ? "sweeping policies..." : "run a sweep to compare verdicts, WCRT and state counts"}
-          </div>
-        ) : (
-          <table className="sem-sweep-table">
-            <thead>
-              <tr>
-                <th align="left">policy</th>
-                <th align="left">verdict</th>
-                <th align="right">max wcrt</th>
-                <th align="right">states</th>
-                <th align="right">deadlocks</th>
-                <th align="right">elapsed</th>
-                {onAdoptPolicy && <th align="right">action</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {sweep.map((entry) => (
-                <tr
-                  key={entry.policy}
-                  className={
-                    entry.status === "OK"
-                      ? "sweep-ok"
-                      : entry.status === "PARTIAL"
-                        ? "sweep-warn"
-                        : "sweep-bad"
-                  }
-                  title={entry.error || undefined}
-                >
-                  <td>{entry.label}</td>
-                  <td>{entry.status}</td>
-                  <td align="right">{entry.maxWcrt ?? "-"}</td>
-                  <td align="right">{entry.states}</td>
-                  <td align="right">{entry.deadlocks}</td>
-                  <td align="right">{entry.elapsedMs} ms</td>
-                  {onAdoptPolicy && (
-                    <td align="right">
-                      <button
-                        type="button"
-                        className="btn small"
-                        onClick={() => onAdoptPolicy(entry.policy)}
-                      >
-                        Set policy
-                      </button>
-                    </td>
-                  )}
+
+        {sweep.length > 0 && (
+          <div className="wb-table-scroll">
+            <table className="wb-table">
+              <thead>
+                <tr>
+                  <th>{s.ptpnSub.sweepColPolicy}</th>
+                  <th>{s.ptpnSub.sweepColStatus}</th>
+                  <th>{s.ptpnSub.sweepColMaxWcrt}</th>
+                  <th>{s.ptpnSub.sweepColStates}</th>
+                  <th>{s.ptpnSub.sweepColDeadlocks}</th>
+                  <th>{s.ptpnSub.sweepColElapsed}</th>
+                  {onAdoptPolicy && <th>{s.ptpnSub.sweepColAction}</th>}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {sweep.map((entry) => {
+                  const isCurrent = entry.policy === policy.id;
+                  return (
+                    <tr key={entry.policy} title={entry.error || undefined}>
+                      <th scope="row">
+                        <strong>{entry.label}</strong>{" "}
+                        <small className="mono wb-muted">({entry.policy})</small>
+                      </th>
+                      <td>
+                        <span
+                          className={`tm-status-badge ${
+                            entry.status === "OK"
+                              ? "tm-status-bounded"
+                              : entry.status === "PARTIAL"
+                                ? "tm-status-partial"
+                                : "tm-status-unbounded"
+                          }`}
+                        >
+                          {entry.status}
+                        </span>
+                      </td>
+                      <td className="mono">{entry.maxWcrt ?? "-"}</td>
+                      <td className="mono">{entry.states.toLocaleString("en-US")}</td>
+                      <td
+                        className={`mono ${entry.deadlocks > 0 ? "wb-error-text" : ""}`}
+                      >
+                        {entry.deadlocks}
+                      </td>
+                      <td className="mono">{entry.elapsedMs} ms</td>
+                      {onAdoptPolicy && (
+                        <td>
+                          {isCurrent ? (
+                            <span className="wb-step-badge wb-step-badge-ok">
+                              <CheckCircle2 size={12} /> {s.ptpnSub.sweepActiveBadge}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="wb-button wb-quiet tm-mini-btn"
+                              onClick={() => onAdoptPolicy(entry.policy)}
+                            >
+                              {s.ptpnSub.sweepAdoptBtn}
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
 
-      <section className="sem-describe">
-        <div className="sem-describe-head">
-          <div>
-            <div className="sem-eyebrow">MODEL RESTATEMENT</div>
-            <h3>ptpn describe</h3>
-          </div>
-          <button className="btn small" disabled={describeBusy} onClick={onRefreshDescription}>
-            {describeBusy ? "RUNNING..." : "REFRESH"}
+      {/* 2. Effective Priority & Lock Nesting Restatement (`ptpn inspect`) */}
+      <section className="wb-panel">
+        <div className="wb-panel-heading">
+          <h2>{s.ptpnSub.describeModelTitle}</h2>
+          <button
+            type="button"
+            className="wb-button"
+            disabled={describeBusy}
+            onClick={onRefreshDescription}
+          >
+            <RefreshCw size={14} className={describeBusy ? "spin" : undefined} />{" "}
+            {s.ptpnSub.describeModelBtn}
           </button>
         </div>
-        <pre>{describeBusy ? "running ptpn describe..." : describeText || "Analyze an RTSL model to get the model-specific restatement of the effective semantics."}</pre>
+        {describeText && <pre className="wb-assumptions mono">{describeText}</pre>}
       </section>
+
+      {/* 3. Formal Mathematical Semantics & Mermaid Diagrams */}
+      <details className="wb-panel wb-disclosure" open>
+        <summary>
+          {s.ptpnSub.semanticsTheoryDisclosure} ({policy.label})
+        </summary>
+        <div className="semantics" style={{ marginTop: 14 }}>
+          <div className="sem-notes">
+            <article className="sem-note">
+              <h3>PREEMPTION &amp; LOCKS</h3>
+              <p>{policy.locks}</p>
+              <p className="sem-note-mono">{policy.clocks}</p>
+            </article>
+            <article className="sem-note">
+              <h3>FIRING RULES</h3>
+              <ul>
+                {policy.firing.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </article>
+            <article className="sem-note">
+              <h3>ENGINE CONSTRAINTS</h3>
+              <p>{policy.restrictions}</p>
+            </article>
+          </div>
+
+          <SemanticsAnimation policy={policy} />
+
+          <section className="sem-diagram">
+            <div className="sem-diagram-head">
+              <div className="sem-eyebrow">STATE-CLASS STRUCTURE</div>
+              <h3>S = (M, Z, E_struct, E_pri, Susp)</h3>
+            </div>
+            <Mermaid chart={stateChart(policy)} />
+          </section>
+
+          <section className="sem-diagram">
+            <div className="sem-diagram-head">
+              <div className="sem-eyebrow">FIRING TRANSITION FLOW</div>
+              <h3>Elapse -&gt; Structural Enabling -&gt; Priority Filter -&gt; Fire -&gt; Canonicalize</h3>
+            </div>
+            <Mermaid chart={firingChart(policy)} />
+          </section>
+        </div>
+      </details>
     </div>
   );
 }

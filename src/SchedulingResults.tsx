@@ -1,6 +1,16 @@
 import { Fragment, useState } from "react";
-import { ArrowRight, ChevronDown, ChevronRight, CircleAlert, CircleCheck, Clock3, Play } from "lucide-react";
+import {
+  ArrowRight,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  CircleCheck,
+  Clock3,
+  Play,
+} from "lucide-react";
 
+import { useI18n } from "./i18n/context";
+import { TermHelp } from "./i18n/TermHelp";
 import type { AnalysisPayload } from "./types";
 
 export interface TraceStepItem {
@@ -126,9 +136,9 @@ export function collectReplayWitnesses(payload: AnalysisPayload | null): ReplayW
         id: `wcrt:${task.name}`,
         label: `WCRT trace: ${task.name}`,
         kind: "wcrt",
-        steps: task.worst_case_trace.map((s) => ({
-          transition: s.transition,
-          duration: s.duration,
+        steps: task.worst_case_trace.map((step) => ({
+          transition: step.transition,
+          duration: step.duration,
         })),
       });
     }
@@ -140,14 +150,14 @@ export function collectReplayWitnesses(payload: AnalysisPayload | null): ReplayW
         kind: "non-completion",
         cycleDuration: cert.cycle_duration,
         steps: [
-          ...(cert.prefix ?? []).map((s) => ({
-            transition: s.transition ?? "step",
-            duration: s.delay ?? 0,
+          ...(cert.prefix ?? []).map((step) => ({
+            transition: step.transition ?? "step",
+            duration: step.delay ?? 0,
             phase: "prefix" as const,
           })),
-          ...(cert.cycle ?? []).map((s) => ({
-            transition: s.transition ?? "step",
-            duration: s.delay ?? 0,
+          ...(cert.cycle ?? []).map((step) => ({
+            transition: step.transition ?? "step",
+            duration: step.delay ?? 0,
             phase: "cycle" as const,
           })),
         ],
@@ -162,9 +172,9 @@ export function collectReplayWitnesses(payload: AnalysisPayload | null): ReplayW
         id: `chain:${chain.id}`,
         label: `Chain WCRT: ${chain.id}`,
         kind: "chain",
-        steps: chain.worst_case_trace.map((s) => ({
-          transition: s.transition,
-          duration: s.duration,
+        steps: chain.worst_case_trace.map((step) => ({
+          transition: step.transition,
+          duration: step.duration,
         })),
       });
     }
@@ -204,15 +214,22 @@ function DecompositionCard({ dec }: { dec: WcrtDecomposition }) {
     { key: "Preempt/Int", value: dec.interruption_time ?? 0, color: "#f3ca85" },
     { key: "Recovery", value: dec.recovery_time ?? 0, color: "#f9a8d4" },
     { key: "Spin wait", value: dec.spin_wait ?? 0, color: "#fca5a5" },
-    { key: "Lock/Other wait", value: (dec.lock_wait ?? 0) + (dec.inter_segment_wait ?? 0) + (dec.other_wait ?? 0), color: "#bcb4ff" },
-  ].filter((s) => s.value > 0);
+    {
+      key: "Lock/Other wait",
+      value:
+        (dec.lock_wait ?? 0) + (dec.inter_segment_wait ?? 0) + (dec.other_wait ?? 0),
+      color: "#bcb4ff",
+    },
+  ].filter((seg) => seg.value > 0);
 
   return (
     <div className="wb-decomp-card">
       <div className="wb-decomp-head">
-        <strong>R = Q + C + S Decomposition</strong>
+        <strong>
+          R = Q + C + S Decomposition <TermHelp term="wcrt_decomposition" />
+        </strong>
         <span className="mono">
-          total {number(dec.total_response)} · preemptions {dec.preemption_episodes ?? 0}
+          total {number(dec.total_response)} | preemptions {dec.preemption_episodes ?? 0}
         </span>
       </div>
       {segments.length > 0 && (
@@ -232,7 +249,8 @@ function DecompositionCard({ dec }: { dec: WcrtDecomposition }) {
       <div className="wb-decomp-legend">
         {segments.map((seg) => (
           <span key={seg.key}>
-            <i style={{ background: seg.color }} /> {seg.key}: <b className="mono">{number(seg.value)}</b>
+            <i style={{ background: seg.color }} /> {seg.key}:{" "}
+            <b className="mono">{number(seg.value)}</b>
           </span>
         ))}
       </div>
@@ -246,6 +264,7 @@ export function SchedulingResults({
   onReplayWitness,
   onStateSpace,
   onConfigure,
+  onOpenBenchmark,
   onSelectTask,
 }: {
   payload: AnalysisPayload;
@@ -253,8 +272,10 @@ export function SchedulingResults({
   onReplayWitness?: (witnessId: string) => void;
   onStateSpace: () => void;
   onConfigure: () => void;
+  onOpenBenchmark?: () => void;
   onSelectTask?: (taskName: string) => void;
 }) {
+  const { m, s } = useI18n();
   const { result } = payload;
   const { metrics, partial, deadlocks, certified } = schedulingOutcome(payload);
   const [expandedTask, setExpandedTask] = useState<string | null>(null);
@@ -265,7 +286,7 @@ export function SchedulingResults({
         <section className="wb-notice wb-notice-warning">
           <CircleAlert aria-hidden="true" size={21} />
           <div>
-            <h2>{result.canceled ? "Verification canceled" : "Verification could not finish"}</h2>
+            <h2>{result.canceled ? m.common.cancel : m.ptpn.verdictInconclusive}</h2>
             <pre>{result.error}</pre>
           </div>
         </section>
@@ -275,86 +296,161 @@ export function SchedulingResults({
 
   const hasTrace = Boolean(payload.deadlock_trace?.length);
   const witnesses = collectReplayWitnesses(payload);
-  const headline = hasTrace || (certified && deadlocks > 0)
-    ? "Reachable deadlock found"
-    : metrics.schedulable === false
-      ? "Unschedulable (deadline miss or deadlock)"
-      : certified && metrics.schedulable === true
-        ? "Schedulable & deadlock-free"
-        : certified
-          ? "No reachable deadlock found"
-          : "Verification status inconclusive";
+  const stateCount = number(
+    result.scg.nodes.length || (metrics as { states?: number }).states || 0,
+  );
+
+  const headline =
+    hasTrace || (certified && deadlocks > 0)
+      ? m.ptpn.verdictDeadlock
+      : metrics.schedulable === false
+        ? m.ptpn.verdictUnschedulable
+        : certified && metrics.schedulable === true
+          ? m.ptpn.verdictSchedulable
+          : certified
+            ? m.ptpn.verdictDeadlockFree
+            : m.ptpn.verdictInconclusive;
+
   const description = hasTrace
-    ? "Follow the transition sequence from the initial state to a deadlock."
+    ? m.ptpn.verdictDeadlockDesc
     : certified
-      ? `Exploration completed with ${number(result.scg.nodes.length || (metrics as { states?: number }).states || 0)} state classes.`
+      ? m.ptpn.verdictCertifiedDesc.replace("{states}", stateCount)
       : deadlocks > 0
-        ? "The explored graph contains candidate deadlock states. No counterexample could be reconstructed."
-        : "Review the bounds and diagnostics before drawing conclusions.";
-  const Icon = hasTrace || !certified || deadlocks > 0 || metrics.schedulable === false ? CircleAlert : CircleCheck;
+        ? m.ptpn.verdictCandidateDeadlockDesc
+        : m.ptpn.verdictInconclusiveDesc;
+
+  const Icon =
+    hasTrace || !certified || deadlocks > 0 || metrics.schedulable === false
+      ? CircleAlert
+      : CircleCheck;
   const noticeTone =
     hasTrace || (certified && deadlocks > 0) || metrics.schedulable === false
       ? "danger"
       : certified
         ? "success"
         : "warning";
+
   const deadlineMisses = metrics.tasks?.filter((task) => task.deadline_missed).length;
-  const { task_count: taskCount, known_core: knownCore, known_priority: knownPriority } = payload.docs;
-  const incompleteInputs = taskCount > 0 && (knownCore < taskCount || knownPriority < taskCount);
+  const {
+    task_count: taskCount,
+    known_core: knownCore,
+    known_priority: knownPriority,
+  } = payload.docs;
+  const incompleteInputs =
+    taskCount > 0 && (knownCore < taskCount || knownPriority < taskCount);
 
   return (
     <div className="wb-document">
       <section className={`wb-notice wb-notice-${noticeTone}`}>
         <Icon size={22} aria-hidden="true" />
-        <div><h2>{headline}</h2><p>{description}</p></div>
-        {hasTrace
-          ? <button className="wb-button" onClick={onReplay}>Replay counterexample <ArrowRight size={15} /></button>
-          : witnesses.length > 0 && onReplayWitness
-            ? <button className="wb-button" onClick={() => onReplayWitness(witnesses[0].id)}>Replay witness trace <ArrowRight size={15} /></button>
-            : result.scg.nodes.length > 0 && <button className="wb-button" onClick={onStateSpace}>View state space <ArrowRight size={15} /></button>}
+        <div>
+          <h2>
+            {headline} <TermHelp term="deadlock" />
+          </h2>
+          <p>{description}</p>
+        </div>
+        <div className="wb-actions">
+          {onOpenBenchmark && (
+            <button type="button" className="wb-button" onClick={onOpenBenchmark}>
+              {m.ptpn.openBenchmarkBtn}
+            </button>
+          )}
+          {hasTrace ? (
+            <button type="button" className="wb-button wb-primary" onClick={onReplay}>
+              {m.ptpn.replayCounterexampleBtn} <ArrowRight size={15} />
+            </button>
+          ) : witnesses.length > 0 && onReplayWitness ? (
+            <button
+              type="button"
+              className="wb-button wb-primary"
+              onClick={() => onReplayWitness(witnesses[0].id)}
+            >
+              {m.ptpn.replayWitnessBtn} <ArrowRight size={15} />
+            </button>
+          ) : (
+            result.scg.nodes.length > 0 && (
+              <button type="button" className="wb-button" onClick={onStateSpace}>
+                {m.ptpn.openStateGraphBtn} <ArrowRight size={15} />
+              </button>
+            )
+          )}
+        </div>
       </section>
+
       {partial && (
         <section className="wb-notice wb-notice-warning">
           <Clock3 size={20} aria-hidden="true" />
-          <div><h2>Exploration incomplete</h2><p>Search limits stopped this run. Review the scope and timing bounds before drawing conclusions.</p></div>
-          <button className="wb-button" onClick={onConfigure}>Review configuration</button>
+          <div>
+            <h2>{m.ptpn.incompleteBannerTitle}</h2>
+            <p>{m.ptpn.incompleteBannerDesc}</p>
+          </div>
+          <button type="button" className="wb-button" onClick={onConfigure}>
+            {m.ptpn.adjustBudgetBtn}
+          </button>
         </section>
       )}
+
       {incompleteInputs && (
         <details className="wb-panel wb-disclosure">
-          <summary>Review task assignment assumptions</summary>
-          <p className="wb-muted">The input specifies a core for {knownCore} of {taskCount} tasks and a priority for {knownPriority} of {taskCount} tasks.</p>
+          <summary>Assumptions ({knownCore}/{taskCount} cores, {knownPriority}/{taskCount} priorities)</summary>
           <pre className="wb-assumptions">{payload.docs.assumptions}</pre>
         </details>
       )}
+
       <dl className="wb-facts">
-        <div><dt>State classes</dt><dd>{number(result.scg.nodes.length)}</dd></div>
-        <div><dt>Proven deadline misses</dt><dd>{number(deadlineMisses)}</dd></div>
-        <div><dt>Analysis duration</dt><dd>{number(result.elapsed_ms)} <small>ms</small></dd></div>
+        <div>
+          <dt>
+            {m.ptpn.factStates} <TermHelp term="state_classes" />
+          </dt>
+          <dd>{number(result.scg.nodes.length)}</dd>
+        </div>
+        <div>
+          <dt>{m.ptpn.factMisses}</dt>
+          <dd className={(deadlineMisses ?? 0) > 0 ? "wb-error-text" : undefined}>
+            {number(deadlineMisses)}
+          </dd>
+        </div>
+        <div>
+          <dt>{m.ptpn.factElapsed}</dt>
+          <dd>
+            {number(result.elapsed_ms)} <small>ms</small>
+          </dd>
+        </div>
         {metrics.peak_clock_dim !== undefined && (
-          <div><dt>Peak clocks / RSS</dt><dd>{number(metrics.peak_clock_dim)} <small>/ {number(metrics.peak_memory_kb)} KB</small></dd></div>
+          <div>
+            <dt>{m.ptpn.factPeakClocks}</dt>
+            <dd>
+              {number(metrics.peak_clock_dim)}{" "}
+              <small>/ {number(metrics.peak_memory_kb)} KB</small>
+            </dd>
+          </div>
         )}
       </dl>
 
       <section className="wb-panel">
-        <h2>Task timing</h2>
-        <p className="wb-muted">
-          Worst-case response time (WCRT) and deadline slack in model time units.
-          {onSelectTask ? " Click a task name to edit it, or expand Details for R=Q+C+S decomposition and traces." : ""}
-        </p>
+        <h2>
+          {m.ptpn.taskTimingHeading} <TermHelp term="wcrt" />
+        </h2>
+        <p className="wb-muted">{m.ptpn.taskTimingSubtitle}</p>
         {metrics.tasks?.length ? (
           <div className="wb-table-scroll">
             <table className="wb-table">
               <thead>
                 <tr>
-                  <th>Task</th>
-                  <th>Core</th>
-                  <th>BCRT</th>
-                  <th>WCRT [lb, ub]</th>
-                  <th>Deadline</th>
-                  <th>Slack</th>
-                  <th>Status</th>
-                  <th>Details</th>
+                  <th>{s.ptpnSub.resColTask}</th>
+                  <th>{s.ptpnSub.resColCore}</th>
+                  <th>
+                    {s.ptpnSub.resColBcrt} <TermHelp term="bcrt" />
+                  </th>
+                  <th>
+                    {s.ptpnSub.resColWcrt} <TermHelp term="wcrt" />
+                  </th>
+                  <th>{s.ptpnSub.resColDeadline}</th>
+                  <th>
+                    {s.ptpnSub.resColSlack} <TermHelp term="slack" />
+                  </th>
+                  <th>{s.ptpnSub.resColStatus}</th>
+                  <th>{s.ptpnSub.resColDetails}</th>
                 </tr>
               </thead>
               <tbody>
@@ -362,10 +458,10 @@ export function SchedulingResults({
                   const key = `${task.name ?? "task"}-${index}`;
                   const hasDetail = Boolean(
                     task.wcrt_decomposition?.available ||
-                    task.suspension?.evaluated ||
-                    (task.worst_case_trace && task.worst_case_trace.length > 0) ||
-                    task.non_completion_certificate ||
-                    (task.worst_spin_wait ?? 0) > 0,
+                      task.suspension?.evaluated ||
+                      (task.worst_case_trace && task.worst_case_trace.length > 0) ||
+                      task.non_completion_certificate ||
+                      (task.worst_spin_wait ?? 0) > 0,
                   );
                   const isExpanded = expandedTask === key;
                   return (
@@ -381,31 +477,51 @@ export function SchedulingResults({
                               {task.name}
                             </button>
                           ) : (
-                            task.name ?? "Unnamed task"
+                            task.name ?? "Unnamed"
                           )}
                         </th>
-                        <td>{number(task.core)}</td>
-                        <td className="mono">{task.observed === false ? "-" : number(task.bcrt)}</td>
-                        <td>
-                          {task.observed === false
-                            ? "Unobserved"
-                            : typeof task.wcrt === "number"
-                              ? (
-                                <>
-                                  {task.wcrt_lb != null && task.wcrt_lb !== task.wcrt
-                                    ? `[${number(task.wcrt_lb)}, ${number(task.wcrt)}]`
-                                    : number(task.wcrt)}{" "}
-                                  <small>{task.wcrt_capped ? "Capped" : task.wcrt_exact ? "Exact" : "Bound"}</small>
-                                </>
-                              )
-                              : task.wcrt_lb != null
-                                ? `>= ${number(task.wcrt_lb)}`
-                                : "-"}
+                        <td className="mono">c{number(task.core)}</td>
+                        <td className="mono">
+                          {task.observed === false ? "-" : number(task.bcrt)}
                         </td>
-                        <td>{task.deadline && task.deadline > 0 ? number(task.deadline) : "-"}</td>
-                        <td>{task.observed === false ? "-" : number(task.slack)}</td>
+                        <td className="mono">
+                          {task.observed === false ? (
+                            s.ptpnSub.resUnobserved
+                          ) : typeof task.wcrt === "number" ? (
+                            <>
+                              {task.wcrt_lb != null && task.wcrt_lb !== task.wcrt
+                                ? `[${number(task.wcrt_lb)}, ${number(task.wcrt)}]`
+                                : number(task.wcrt)}{" "}
+                              <small>
+                                {task.wcrt_capped
+                                  ? s.ptpnSub.resCapped
+                                  : task.wcrt_exact
+                                    ? s.ptpnSub.resExact
+                                    : s.ptpnSub.resBound}
+                              </small>
+                            </>
+                          ) : task.wcrt_lb != null ? (
+                            `>= ${number(task.wcrt_lb)}`
+                          ) : (
+                            "-"
+                          )}
+                        </td>
+                        <td className="mono">
+                          {task.deadline && task.deadline > 0
+                            ? number(task.deadline)
+                            : "-"}
+                        </td>
+                        <td
+                          className={`mono ${
+                            task.deadline_missed ? "wb-error-text" : ""
+                          }`}
+                        >
+                          {task.observed === false ? "-" : number(task.slack)}
+                        </td>
                         <td className={task.deadline_missed ? "wb-error-text" : undefined}>
-                          {task.deadline_missed ? "Missed" : task.verdict?.replace(/_/g, " ") || "-"}
+                          {task.deadline_missed
+                            ? s.ptpnSub.resMissed
+                            : task.verdict?.replace(/_/g, " ") || "OK"}
                         </td>
                         <td>
                           {hasDetail ? (
@@ -414,11 +530,19 @@ export function SchedulingResults({
                               className="wb-button wb-quiet tm-mini-btn"
                               onClick={() => setExpandedTask(isExpanded ? null : key)}
                             >
-                              {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                              {isExpanded ? "Hide" : "Inspect"}
+                              {isExpanded ? (
+                                <ChevronDown size={13} />
+                              ) : (
+                                <ChevronRight size={13} />
+                              )}
+                              {isExpanded
+                                ? s.ptpnSub.resHideBtn
+                                : s.ptpnSub.resExpandBtn}
                             </button>
                           ) : (
-                            <span className="wb-muted mono">{task.wcrt_evidence || "-"}</span>
+                            <span className="wb-muted mono">
+                              {task.wcrt_evidence || "-"}
+                            </span>
                           )}
                         </td>
                       </tr>
@@ -427,46 +551,70 @@ export function SchedulingResults({
                           <td colSpan={8}>
                             <div className="wb-task-detail">
                               <div className="wb-badge-row">
-                                {task.wcrt_evidence && <span className="sem-badge">{task.wcrt_evidence}</span>}
+                                {task.wcrt_evidence && (
+                                  <span className="sem-badge">{task.wcrt_evidence}</span>
+                                )}
                                 {(task.worst_spin_wait ?? 0) > 0 && (
-                                  <span className="sem-badge">spin wait: {number(task.worst_spin_wait)}</span>
+                                  <span className="sem-badge">
+                                    spin wait: {number(task.worst_spin_wait)}
+                                  </span>
                                 )}
-                                {task.worst_case_trace && task.worst_case_trace.length > 0 && onReplayWitness && task.name && (
-                                  <button
-                                    type="button"
-                                    className="wb-button wb-quiet tm-mini-btn"
-                                    onClick={() => onReplayWitness(`wcrt:${task.name}`)}
-                                  >
-                                    <Play size={12} /> Replay WCRT trace ({task.worst_case_trace.length} steps)
-                                  </button>
-                                )}
-                                {task.non_completion_certificate && onReplayWitness && task.name && (
-                                  <button
-                                    type="button"
-                                    className="wb-button wb-quiet tm-mini-btn"
-                                    onClick={() => onReplayWitness(`noncomp:${task.name}`)}
-                                  >
-                                    <Play size={12} /> Replay periodic non-completion
-                                  </button>
-                                )}
+                                {task.worst_case_trace &&
+                                  task.worst_case_trace.length > 0 &&
+                                  onReplayWitness &&
+                                  task.name && (
+                                    <button
+                                      type="button"
+                                      className="wb-button wb-quiet tm-mini-btn"
+                                      onClick={() =>
+                                        onReplayWitness(`wcrt:${task.name}`)
+                                      }
+                                    >
+                                      <Play size={12} /> {m.ptpn.replayWitnessBtn} (
+                                      {task.worst_case_trace.length})
+                                    </button>
+                                  )}
+                                {task.non_completion_certificate &&
+                                  onReplayWitness &&
+                                  task.name && (
+                                    <button
+                                      type="button"
+                                      className="wb-button wb-quiet tm-mini-btn"
+                                      onClick={() =>
+                                        onReplayWitness(`noncomp:${task.name}`)
+                                      }
+                                    >
+                                      <Play size={12} /> Periodic non-completion
+                                    </button>
+                                  )}
                               </div>
                               {task.wcrt_decomposition?.available && (
                                 <DecompositionCard dec={task.wcrt_decomposition} />
                               )}
                               {task.suspension?.evaluated && (
                                 <div className="wb-susp-card">
-                                  <strong>Continuous suspension ({task.suspension.verdict ?? "evaluated"})</strong>
+                                  <strong>
+                                    Continuous suspension (
+                                    {task.suspension.verdict ?? "evaluated"}){" "}
+                                    <TermHelp term="continuous_suspension" />
+                                  </strong>
                                   <span className="mono">
-                                    bounds [{number(task.suspension.max_continuous_lb)},{" "}
+                                    [{number(task.suspension.max_continuous_lb)},{" "}
                                     {typeof task.suspension.max_continuous_ub === "number"
                                       ? number(task.suspension.max_continuous_ub)
-                                      : String(task.suspension.max_continuous_ub ?? "-")}]
-                                    {task.suspension.has_threshold && task.suspension.threshold != null
-                                      ? ` | threshold > ${number(task.suspension.threshold)}`
+                                      : String(task.suspension.max_continuous_ub ?? "-")}
+                                    ]
+                                    {task.suspension.has_threshold &&
+                                    task.suspension.threshold != null
+                                      ? ` | threshold > ${number(
+                                          task.suspension.threshold,
+                                        )}`
                                       : ""}
                                   </span>
                                   {task.suspension.verdict_reason && (
-                                    <small className="wb-muted">{task.suspension.verdict_reason}</small>
+                                    <small className="wb-muted">
+                                      {task.suspension.verdict_reason}
+                                    </small>
                                   )}
                                 </div>
                               )}
@@ -480,13 +628,15 @@ export function SchedulingResults({
               </tbody>
             </table>
           </div>
-        ) : <p className="wb-muted">This run returned no per-task timing results.</p>}
+        ) : (
+          <p className="wb-muted">{s.ptpnSub.resNoTasks}</p>
+        )}
       </section>
 
       {metrics.chains && metrics.chains.length > 0 && (
         <section className="wb-panel">
-          <h2>End-to-end chains</h2>
-          <p className="wb-muted">Aggregate chain latency bounds certified across task sequences.</p>
+          <h2>{m.ptpn.chainsHeading}</h2>
+          <p className="wb-muted">{m.ptpn.chainsSubtitle}</p>
           <div className="wb-table-scroll">
             <table className="wb-table">
               <thead>
@@ -497,26 +647,41 @@ export function SchedulingResults({
                   <th>WCRT</th>
                   <th>Deadline</th>
                   <th>Slack</th>
-                  <th>Status</th>
+                  <th>{s.ptpnSub.resColStatus}</th>
                   <th>Trace</th>
                 </tr>
               </thead>
               <tbody>
                 {metrics.chains.map((chain, idx) => (
-                  <tr key={`${chain.id}-${idx}`} className={chain.deadline_missed ? "tm-row-missed" : undefined}>
-                    <th scope="row" className="mono">{chain.id ?? "-"}</th>
+                  <tr
+                    key={`${chain.id}-${idx}`}
+                    className={chain.deadline_missed ? "tm-row-missed" : undefined}
+                  >
+                    <th scope="row" className="mono">
+                      {chain.id ?? "-"}
+                    </th>
                     <td className="mono">{(chain.tasks ?? []).join(" -> ")}</td>
                     <td className="mono">{number(chain.bcrt)}</td>
                     <td className="mono">
-                      {number(chain.wcrt)} {chain.wcrt_exact ? <small>Exact</small> : ""}
+                      {number(chain.wcrt)}{" "}
+                      {chain.wcrt_exact ? <small>{s.ptpnSub.resExact}</small> : ""}
                     </td>
-                    <td className="mono">{chain.deadline && chain.deadline > 0 ? number(chain.deadline) : "-"}</td>
+                    <td className="mono">
+                      {chain.deadline && chain.deadline > 0
+                        ? number(chain.deadline)
+                        : "-"}
+                    </td>
                     <td className="mono">{number(chain.slack)}</td>
                     <td className={chain.deadline_missed ? "wb-error-text" : undefined}>
-                      {chain.deadline_missed ? "Missed" : chain.verdict?.replace(/_/g, " ") || "-"}
+                      {chain.deadline_missed
+                        ? s.ptpnSub.resMissed
+                        : chain.verdict?.replace(/_/g, " ") || "OK"}
                     </td>
                     <td>
-                      {chain.worst_case_trace && chain.worst_case_trace.length > 0 && onReplayWitness && chain.id ? (
+                      {chain.worst_case_trace &&
+                      chain.worst_case_trace.length > 0 &&
+                      onReplayWitness &&
+                      chain.id ? (
                         <button
                           type="button"
                           className="wb-button wb-quiet tm-mini-btn"

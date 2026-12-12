@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
+import { Activity, Download, GitCompare, Pause, Play, RotateCcw, SkipBack, SkipForward } from "lucide-react";
 
 import { writeTextFile } from "./api";
+import { useI18n } from "./i18n/context";
+import { TermHelp } from "./i18n/TermHelp";
 import { buildReplayHtml, type ReplayExport } from "./replayExport";
 import type { ReplayWitness } from "./SchedulingResults";
 import type { StateGraph, TraceStep } from "./types";
@@ -23,7 +26,10 @@ function GanttSync({
   policy?: string;
 }) {
   if (tasks.length === 0) return null;
-  const scale = Math.max(1, ...tasks.map((task) => Math.max(task.wcrt ?? 0, task.deadline ?? 0)));
+  const scale = Math.max(
+    1,
+    ...tasks.map((task) => Math.max(task.wcrt ?? 0, task.deadline ?? 0)),
+  );
   const cursor = Math.min(100, (elapsed / scale) * 100);
   return (
     <section className="replay-gantt">
@@ -79,7 +85,10 @@ function parseMarking(text: string): Array<{ name: string; tokens: number }> {
   const inner = text.trim().replace(/^\[/, "").replace(/\]$/, "").trim();
   if (!inner || inner === "empty") return [];
   const counts = new Map<string, number>();
-  for (const entry of inner.split(",").map((part) => part.trim()).filter(Boolean)) {
+  for (const entry of inner
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)) {
     const match = entry.match(/^(.*?)(?:\((\d+)\))?$/);
     const name = (match?.[1] ?? entry).trim();
     const tokens = match?.[2] ? Number(match[2]) : 1;
@@ -179,7 +188,7 @@ function witnessToSteps(witness: ReplayWitness): ReplayStep[] {
   let elapsed = 0;
   return witness.steps.map((step, idx) => {
     elapsed += Number(step.duration) || 0;
-    const tag = step.phase ? `${step.phase} · ` : "";
+    const tag = step.phase ? `${step.phase} | ` : "";
     return {
       state: `step ${idx + 1}`,
       transition: `${tag}${step.transition} (+${step.duration})`,
@@ -212,6 +221,7 @@ export function ScgReplay({
   tasks?: ReplayTask[];
   onCompare?: () => void;
 }) {
+  const { m, s } = useI18n();
   const hasDeadlockTrace = Boolean(trace && trace.length > 0);
   const allWitnesses = witnesses ?? [];
   const defaultModeId =
@@ -248,7 +258,6 @@ export function ScgReplay({
   }, [initialWitnessId, hasDeadlockTrace, scg.valid, allWitnesses.length]);
 
   const activeWitness = allWitnesses.find((w) => w.id === modeId);
-  const hasTrace = modeId === "__deadlock__" ? hasDeadlockTrace : Boolean(activeWitness);
 
   const steps = useMemo<ReplayStep[]>(() => {
     if (modeId === "__deadlock__" && hasDeadlockTrace && trace) return traceToSteps(trace);
@@ -290,6 +299,29 @@ export function ScgReplay({
   const active = parseEntries(current.active);
   const suspended = parseEntries(current.suspended);
   const last = steps.length - 1;
+  const isDeadlockEnd = modeId === "__deadlock__" && index === last;
+
+  const semanticSummary = (() => {
+    if (isDeadlockEnd) return s.ptpnSub.replayDeadlockReachedEvent;
+    if (!current.transition) return s.ptpnSub.replayInitialEvent;
+    const tr = current.transition;
+    const lower = tr.toLowerCase();
+    if (lower.includes("acq") || lower.includes("lock_in") || lower.includes("take")) {
+      return s.ptpnSub.replayEventLockAcquire.replace("{tr}", tr);
+    }
+    if (lower.includes("rel") || lower.includes("unlock") || lower.includes("give")) {
+      return s.ptpnSub.replayEventLockRelease.replace("{tr}", tr);
+    }
+    if (lower.includes("done") || lower.includes("end") || lower.includes("fin") || lower.includes("comp")) {
+      return s.ptpnSub.replayEventTaskFinish.replace("{tr}", tr);
+    }
+    if (lower.includes("start") || lower.includes("exec") || lower.includes("disp") || lower.includes("seg")) {
+      return s.ptpnSub.replayEventTaskStart.replace("{tr}", tr);
+    }
+    return s.ptpnSub.replayEventStepGeneric
+      .replace("{tr}", tr)
+      .replace("{t}", current.elapsed || "0");
+  })();
 
   const replayPayload = (): ReplayExport => ({
     version: 1,
@@ -322,7 +354,7 @@ export function ScgReplay({
         (modelLabel || "replay")
           .replace(/[^A-Za-z0-9._-]+/g, "_")
           .replace(/^_+|_+$/g, "") || "replay";
-      const target = await save({
+      const targetPath = await save({
         defaultPath: `${base}.replay.${format}`,
         filters: [
           {
@@ -331,12 +363,12 @@ export function ScgReplay({
           },
         ],
       });
-      if (!target) return;
+      if (!targetPath) return;
       await writeTextFile(
-        target,
+        targetPath,
         format === "html" ? buildReplayHtml(payload) : JSON.stringify(payload, null, 2),
       );
-      setExportNote(`saved | ${target}`);
+      setExportNote(targetPath);
     } catch (reason) {
       setExportNote(String(reason));
     } finally {
@@ -345,209 +377,259 @@ export function ScgReplay({
   };
 
   return (
-    <div className="replay">
-      <header className="replay-hero">
-        <div className="sem-eyebrow">SCG REPLAY</div>
-        <h2 className="semantics-title">State-class evolution</h2>
-        <div className="semantics-badges">
-          <span className="sem-badge">
-            {activeWitness
-              ? activeWitness.label
-              : hasDeadlockTrace && modeId === "__deadlock__"
-                ? "deadlock counterexample"
-                : "shortest path"}
-          </span>
-          <span className="sem-badge">{steps.length} transitions</span>
-          <span className="sem-badge math">start {steps[0].state}</span>
-          <span className="sem-badge math">target {steps[last].state}</span>
-        </div>
-        <div className="replay-export-row">
-          <button
-            className="btn small"
-            disabled={exporting}
-            onClick={() => void exportReplay("html")}
-          >
-            EXPORT HTML
-          </button>
-          <button
-            className="btn small"
-            disabled={exporting}
-            onClick={() => void exportReplay("json")}
-          >
-            EXPORT JSON
-          </button>
-          {onCompare && (
-            <button className="btn small accent" onClick={onCompare}>
-              COMPARE POLICIES
+    <div className="wb-document">
+      <section className="wb-panel">
+        <div className="wb-panel-heading">
+          <div className="wb-badge-row">
+            <span className="sem-badge">
+              {activeWitness
+                ? activeWitness.label
+                : hasDeadlockTrace && modeId === "__deadlock__"
+                  ? "Deadlock counterexample"
+                  : "SCG shortest path"}
+            </span>
+            <span className="sem-badge mono">
+              {index + 1} / {steps.length}
+            </span>
+            <span className="sem-badge mono">t = {current.elapsed || "0"}</span>
+          </div>
+          <div className="wb-actions">
+            <button
+              type="button"
+              className="wb-button"
+              disabled={exporting}
+              onClick={() => void exportReplay("html")}
+            >
+              <Download size={14} /> {s.ptpnSub.replayExportHtmlBtn}
             </button>
-          )}
-          {exportNote && <span className="replay-note">{exportNote}</span>}
+            <button
+              type="button"
+              className="wb-button"
+              disabled={exporting}
+              onClick={() => void exportReplay("json")}
+            >
+              {s.ptpnSub.replayExportJsonBtn}
+            </button>
+            {onCompare && (
+              <button type="button" className="wb-button wb-primary" onClick={onCompare}>
+                <GitCompare size={14} /> {s.ptpnSub.replayComparePoliciesBtn}
+              </button>
+            )}
+          </div>
         </div>
-      </header>
+        {exportNote && <p className="wb-muted">{exportNote}</p>}
 
-      <div className="replay-controls">
-        <button className="btn small" onClick={() => { setIndex(0); setPlaying(false); }} title="reset">
-          FIRST
-        </button>
-        <button
-          className="btn small"
-          disabled={index === 0}
-          onClick={() => { setPlaying(false); setIndex((current) => Math.max(0, current - 1)); }}
-        >
-          PREV
-        </button>
-        <button
-          className="btn small accent"
-          onClick={() => setPlaying((current) => !current)}
-        >
-          {playing ? "PAUSE" : "PLAY"}
-        </button>
-        <button
-          className="btn small"
-          disabled={index === last}
-          onClick={() => { setPlaying(false); setIndex((current) => Math.min(last, current + 1)); }}
-        >
-          NEXT
-        </button>
-        <button
-          className="btn small"
-          disabled={index === last}
-          onClick={() => { setPlaying(false); setIndex(last); }}
-        >
-          LAST
-        </button>
-        <input
-          className="replay-range"
-          type="range"
-          min={0}
-          max={last}
-          value={index}
-          onChange={(event) => { setPlaying(false); setIndex(Number(event.target.value)); }}
-        />
-        <span className="mono replay-counter">
-          {index + 1} / {steps.length}
-        </span>
-        <select
-          className="replay-select"
-          value={speed}
-          onChange={(event) => setSpeed(Number(event.target.value))}
-        >
-          <option value={0.5}>0.5x</option>
-          <option value={1}>1x</option>
-          <option value={2}>2x</option>
-        </select>
-        {(hasDeadlockTrace || allWitnesses.length > 0) && (
-          <select
-            className="replay-select"
-            value={modeId}
-            title="replay witness source"
-            onChange={(event) => {
+        {/* Transport & Source Controls */}
+        <div className="replay-controls" style={{ marginTop: 10 }}>
+          <button
+            type="button"
+            className="wb-button tm-mini-btn"
+            onClick={() => {
+              setIndex(0);
               setPlaying(false);
-              setModeId(event.target.value);
             }}
           >
-            {hasDeadlockTrace && <option value="__deadlock__">Deadlock counterexample</option>}
-            {allWitnesses.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.label}
-              </option>
-            ))}
-            {scg.valid && <option value="__scg__">SCG shortest path</option>}
-          </select>
-        )}
-        {modeId === "__scg__" && scg.valid && (
+            <RotateCcw size={13} /> {s.ptpnSub.replayResetBtn}
+          </button>
+          <button
+            type="button"
+            className="wb-button tm-mini-btn"
+            disabled={index === 0}
+            onClick={() => {
+              setPlaying(false);
+              setIndex((cur) => Math.max(0, cur - 1));
+            }}
+          >
+            <SkipBack size={13} /> {s.ptpnSub.replayPrevBtn}
+          </button>
+          <button
+            type="button"
+            className="wb-button wb-primary tm-mini-btn"
+            onClick={() => setPlaying((cur) => !cur)}
+          >
+            {playing ? <Pause size={13} /> : <Play size={13} />}
+            {playing ? s.ptpnSub.replayPauseBtn : s.ptpnSub.replayPlayBtn}
+          </button>
+          <button
+            type="button"
+            className="wb-button tm-mini-btn"
+            disabled={index === last}
+            onClick={() => {
+              setPlaying(false);
+              setIndex((cur) => Math.min(last, cur + 1));
+            }}
+          >
+            <SkipForward size={13} /> {s.ptpnSub.replayNextBtn}
+          </button>
+
+          <input
+            className="replay-range"
+            type="range"
+            min={0}
+            max={last}
+            value={index}
+            onChange={(event) => {
+              setPlaying(false);
+              setIndex(Number(event.target.value));
+            }}
+          />
+
           <select
             className="replay-select"
-            value={target}
-            title="target state class"
-            onChange={(event) => setTarget(Number(event.target.value))}
+            value={speed}
+            onChange={(event) => setSpeed(Number(event.target.value))}
           >
-            {scg.nodes.map((node, position) => (
-              <option key={node.id} value={position}>
-                {node.id} | {node.marking}
-              </option>
-            ))}
+            <option value={0.5}>0.5x</option>
+            <option value={1}>1x</option>
+            <option value={2}>2x</option>
           </select>
-        )}
-      </div>
 
-      <GanttSync tasks={tasks ?? []} elapsed={Number(current.elapsed) || 0} policy={policy} />
-
-      <div className="replay-stage">
-        <section className="replay-panel">
-          <h3>MARKING | M</h3>
-          <div className="replay-marking">
-            {notches.length === 0 && <div className="faint">[empty]</div>}
-            {notches.map((place) => {
-              const wasMarked = (previousCounts.get(place.name) ?? 0) > 0;
-              return (
-                <div className={`replay-place ${wasMarked ? "" : "added"}`} key={place.name}>
-                  <span className="replay-place-name">{place.name}</span>
-                  <span className="replay-tokens">
-                    {Array.from({ length: Math.min(place.tokens, 6) }, (_, slot) => (
-                      <i className="replay-token" key={slot} />
-                    ))}
-                    {place.tokens > 6 && <em>+{place.tokens - 6}</em>}
-                  </span>
-                  <span className="replay-count">x{place.tokens}</span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="replay-panel">
-          <h3>SELECTED ACTIVE SET | E_pri</h3>
-          <div className="replay-chips">
-            {active.length === 0 && <div className="faint">(none)</div>}
-            {active.map((entry) => (
-              <span className="replay-chip" key={entry}>
-                {entry}
-              </span>
-            ))}
-          </div>
-          {suspended.length > 0 && (
-            <>
-              <h3 className="replay-subhead">SUSPENDED</h3>
-              <div className="replay-chips">
-                {suspended.map((entry) => (
-                  <span className="replay-chip suspended" key={entry}>
-                    {entry}
-                  </span>
-                ))}
-              </div>
-            </>
+          {(hasDeadlockTrace || allWitnesses.length > 0) && (
+            <select
+              className="replay-select"
+              value={modeId}
+              onChange={(event) => {
+                setPlaying(false);
+                setModeId(event.target.value);
+              }}
+            >
+              {hasDeadlockTrace && (
+                <option value="__deadlock__">Deadlock counterexample</option>
+              )}
+              {allWitnesses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.label}
+                </option>
+              ))}
+              {scg.valid && <option value="__scg__">SCG shortest path</option>}
+            </select>
           )}
-          <div className="replay-meta">
-            <div>
-              <span className="sem-eyebrow">fired</span>
-              <span className="math">{current.transition || "(initial state)"}</span>
-            </div>
-            <div>
-              <span className="sem-eyebrow">elapsed</span>
-              <span className="math">t = {current.elapsed || "0"}</span>
-            </div>
-            <div>
-              <span className="sem-eyebrow">state class</span>
-              <span className="math">{current.state}</span>
-            </div>
-          </div>
-        </section>
-      </div>
 
-      <div className="replay-timeline">
-        {steps.map((step, position) => (
-          <button
-            key={`${step.state}-${position}`}
-            className={`replay-step ${position === index ? "active" : ""} ${position < index ? "past" : ""}`}
-            onClick={() => { setPlaying(false); setIndex(position); }}
-            title={step.transition || "initial state"}
-          >
-            <span>{step.state}</span>
-            <small>{step.transition || "init"}</small>
-          </button>
-        ))}
-      </div>
+          {modeId === "__scg__" && scg.valid && (
+            <select
+              className="replay-select"
+              value={target}
+              onChange={(event) => setTarget(Number(event.target.value))}
+            >
+              {scg.nodes.map((node, position) => (
+                <option key={node.id} value={position}>
+                  {node.id} | {node.marking}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        {/* Human-Readable Physical Event Banner */}
+        <div
+          className={`wb-semantic-event-bar ${isDeadlockEnd ? "is-deadlock" : ""}`}
+          role="status"
+        >
+          <Activity size={17} />
+          <div>
+            <small>{m.ptpn.replaySemanticEventLabel}</small>
+            <strong>{semanticSummary}</strong>
+          </div>
+        </div>
+
+        <GanttSync
+          tasks={tasks ?? []}
+          elapsed={Number(current.elapsed) || 0}
+          policy={policy}
+        />
+
+        <div className="replay-stage">
+          <section className="replay-panel">
+            <h3>
+              MARKING | M <TermHelp term="ptpn" />
+            </h3>
+            <div className="replay-marking">
+              {notches.length === 0 && <div className="faint">[empty]</div>}
+              {notches.map((place) => {
+                const wasMarked = (previousCounts.get(place.name) ?? 0) > 0;
+                return (
+                  <div
+                    className={`replay-place ${wasMarked ? "" : "added"}`}
+                    key={place.name}
+                  >
+                    <span className="replay-place-name">{place.name}</span>
+                    <span className="replay-tokens">
+                      {Array.from(
+                        { length: Math.min(place.tokens, 6) },
+                        (_, slot) => (
+                          <i className="replay-token" key={slot} />
+                        ),
+                      )}
+                      {place.tokens > 6 && <em>+{place.tokens - 6}</em>}
+                    </span>
+                    <span className="replay-count">x{place.tokens}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="replay-panel">
+            <h3>
+              SELECTED ACTIVE SET | E_pri <TermHelp term="state_classes" />
+            </h3>
+            <div className="replay-chips">
+              {active.length === 0 && <div className="faint">(none)</div>}
+              {active.map((entry) => (
+                <span className="replay-chip" key={entry}>
+                  {entry}
+                </span>
+              ))}
+            </div>
+            {suspended.length > 0 && (
+              <>
+                <h3 className="replay-subhead">SUSPENDED</h3>
+                <div className="replay-chips">
+                  {suspended.map((entry) => (
+                    <span className="replay-chip suspended" key={entry}>
+                      {entry}
+                    </span>
+                  ))}
+                </div>
+              </>
+            )}
+            <div className="replay-meta">
+              <div>
+                <span className="sem-eyebrow">fired</span>
+                <span className="math">{current.transition || "(initial state)"}</span>
+              </div>
+              <div>
+                <span className="sem-eyebrow">elapsed</span>
+                <span className="math">t = {current.elapsed || "0"}</span>
+              </div>
+              <div>
+                <span className="sem-eyebrow">state class</span>
+                <span className="math">{current.state}</span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div className="replay-timeline">
+          {steps.map((step, position) => (
+            <button
+              key={`${step.state}-${position}`}
+              type="button"
+              className={`replay-step ${position === index ? "active" : ""} ${
+                position < index ? "past" : ""
+              }`}
+              onClick={() => {
+                setPlaying(false);
+                setIndex(position);
+              }}
+              title={step.transition || "initial state"}
+            >
+              <span>{step.state}</span>
+              <small>{step.transition || "init"}</small>
+            </button>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }
