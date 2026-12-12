@@ -15,7 +15,6 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -231,7 +230,7 @@ pub fn resolve_elf2tdg() -> Option<PathBuf> {
 }
 
 fn run_tool(program: &Path, args: &[String]) -> Result<(), String> {
-    let mut command = Command::new(program);
+    let mut command = crate::engine::hidden_command(program);
     command.args(args);
     command.env("PATH", augmented_path(program));
     let output = command
@@ -1188,7 +1187,7 @@ pub fn list_passes(board_profile: Option<&str>) -> Result<String, String> {
     let program = resolve_elf2tdg().ok_or_else(|| {
         "elf2tdg CLI not found. Set ELF2TDG_BIN, or build it with `just engines`.".to_string()
     })?;
-    let mut command = Command::new(&program);
+    let mut command = crate::engine::hidden_command(&program);
     command.arg("--list-passes");
     if let Some(profile) = board_profile.filter(|s| !s.trim().is_empty()) {
         command.arg("--board-profile").arg(profile);

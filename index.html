@@ -5,9 +5,26 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#101419" />
     <title>RT-PN | Real-Time Systems Workbench</title>
+    <style>
+      html, body {
+        margin: 0;
+        height: 100%;
+        background: #101419;
+        color: #edf2f8;
+        font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      }
+      .boot-splash {
+        display: grid;
+        height: 100%;
+        place-items: center;
+        color: #a7b5c6;
+        font-size: 14px;
+        letter-spacing: 0.02em;
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div class="boot-splash">RT-PN · Loading workbench...</div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

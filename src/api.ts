@@ -288,3 +288,7 @@ export function binaryListPasses(boardProfile?: string): Promise<string> {
     boardProfile: boardProfile ?? null,
   });
 }
+
+export function stageBoardProfile(name: string, contents: string): Promise<string> {
+  return invoke<string>("stage_board_profile", { name, contents });
+}

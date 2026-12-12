@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -3068,7 +3067,7 @@ pub fn validate_model(
                 .unwrap_or(0);
             let temp_path = dir.join(format!("validate-{}-{stamp}.tdg.json", std::process::id()));
             if std::fs::write(&temp_path, serde_json::to_string_pretty(&tdg_value).unwrap_or_default()).is_ok() {
-                let mut cmd = Command::new(&cli_path);
+                let mut cmd = crate::engine::hidden_command(&cli_path);
                 if has_pending {
                     cmd.arg("check")
                         .arg("-f")
@@ -3231,7 +3230,7 @@ pub fn describe_system_model(
     std::fs::write(&temp_tdg, tdg_text)
         .map_err(|e| format!("cannot write temporary TDG JSON: {e}"))?;
 
-    let mut cmd = Command::new(&cli_path);
+    let mut cmd = crate::engine::hidden_command(&cli_path);
     cmd.arg("inspect")
         .arg("-f")
         .arg(&temp_tdg)

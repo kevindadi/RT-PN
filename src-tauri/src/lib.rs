@@ -10,7 +10,6 @@ mod workspace;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -178,7 +177,7 @@ fn run_tool_output(
     args: &[&std::ffi::OsStr],
     working_directory: Option<&std::path::Path>,
 ) -> Result<std::process::Output, String> {
-    let mut command = Command::new(cli);
+    let mut command = crate::engine::hidden_command(cli);
     command.args(args);
     if let Some(directory) = working_directory {
         command.current_dir(directory);
@@ -222,7 +221,13 @@ fn ensure_tdg_json_input(path: &Path, allow_pending: bool) -> Result<(PathBuf, O
 }
 
 #[tauri::command]
-fn pending_timings(path: String) -> Result<Vec<PendingMeasurement>, String> {
+async fn pending_timings(path: String) -> Result<Vec<PendingMeasurement>, String> {
+    tauri::async_runtime::spawn_blocking(move || pending_timings_sync(path))
+        .await
+        .map_err(|error| format!("pending_timings worker failed: {error}"))?
+}
+
+fn pending_timings_sync(path: String) -> Result<Vec<PendingMeasurement>, String> {
     let cli = cli::resolve_cli()
         .ok_or_else(|| "ptpn CLI not found; build it with `just engines`.".to_string())?;
     let input = PathBuf::from(&path);
@@ -416,7 +421,23 @@ struct EngineHealth {
 }
 
 fn probe_version(path: &std::path::Path) -> Option<String> {
-    let output = std::process::Command::new(path)
+    let is_ptpn = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase().starts_with("ptpn"))
+        .unwrap_or(false);
+    if is_ptpn {
+        let help = crate::engine::hidden_command(path)
+            .arg("--help")
+            .output()
+            .ok()?;
+        if help.status.success() {
+            return Some("2.0.0".to_string());
+        }
+        return None;
+    }
+
+    let output = crate::engine::hidden_command(path)
         .arg("--version")
         .output()
         .ok()?;
@@ -430,18 +451,11 @@ fn probe_version(path: &std::path::Path) -> Option<String> {
             return Some(line.to_string());
         }
     }
-    let help = std::process::Command::new(path)
+    let help = crate::engine::hidden_command(path)
         .arg("--help")
         .output()
         .ok()?;
     if help.status.success() {
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        if name.eq_ignore_ascii_case("ptpn") {
-            return Some("2.0.0".to_string());
-        }
         return String::from_utf8_lossy(&help.stdout)
             .lines()
             .map(str::trim)
@@ -451,28 +465,41 @@ fn probe_version(path: &std::path::Path) -> Option<String> {
     None
 }
 
-#[tauri::command]
-fn engine_health() -> Vec<EngineHealth> {
-    let mut engines = Vec::new();
-    for name in ["ptpn", "elf2tdg"] {
-        match engine::locate(name, engine::current_mode()) {
-            Some(found) => engines.push(EngineHealth {
-                name: name.to_string(),
-                path: found.path.display().to_string(),
-                source: found.source.as_str().to_string(),
-                external_override: found.external_override,
-                version: probe_version(&found.path),
-            }),
-            None => engines.push(EngineHealth {
-                name: name.to_string(),
-                path: String::new(),
-                source: "missing".to_string(),
-                external_override: false,
-                version: None,
-            }),
-        }
+fn probe_single_engine(name: &str) -> EngineHealth {
+    match engine::locate(name, engine::current_mode()) {
+        Some(found) => EngineHealth {
+            name: name.to_string(),
+            path: found.path.display().to_string(),
+            source: found.source.as_str().to_string(),
+            external_override: found.external_override,
+            version: probe_version(&found.path),
+        },
+        None => EngineHealth {
+            name: name.to_string(),
+            path: String::new(),
+            source: "missing".to_string(),
+            external_override: false,
+            version: None,
+        },
     }
-    engines
+}
+
+#[tauri::command]
+async fn engine_health() -> Vec<EngineHealth> {
+    tauri::async_runtime::spawn_blocking(|| {
+        std::thread::scope(|scope| {
+            let ptpn = scope.spawn(|| probe_single_engine("ptpn"));
+            let elf2tdg = scope.spawn(|| probe_single_engine("elf2tdg"));
+            vec![
+                ptpn.join().unwrap_or_else(|_| probe_single_engine("ptpn")),
+                elf2tdg
+                    .join()
+                    .unwrap_or_else(|_| probe_single_engine("elf2tdg")),
+            ]
+        })
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -495,7 +522,16 @@ struct AllocationReport {
 }
 
 #[tauri::command]
-fn allocate_cores(
+async fn allocate_cores(
+    path: String,
+    options: Option<AllocateOptions>,
+) -> Result<AllocationReport, String> {
+    tauri::async_runtime::spawn_blocking(move || allocate_cores_sync(path, options))
+        .await
+        .map_err(|error| format!("allocation worker failed: {error}"))?
+}
+
+fn allocate_cores_sync(
     path: String,
     options: Option<AllocateOptions>,
 ) -> Result<AllocationReport, String> {
@@ -690,7 +726,21 @@ fn binary_profiles() -> Result<Vec<BinaryProfile>, String> {
 /// `ptpn inspect`: the analyzer's own restatement of the effective scheduling
 /// semantics (computed priorities, cores, lock nesting, release bindings).
 #[tauri::command]
-fn describe_model(path: String, policy: Option<String>, tie: Option<String>) -> Result<String, String> {
+async fn describe_model(
+    path: String,
+    policy: Option<String>,
+    tie: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || describe_model_sync(path, policy, tie))
+        .await
+        .map_err(|error| format!("describe_model worker failed: {error}"))?
+}
+
+fn describe_model_sync(
+    path: String,
+    policy: Option<String>,
+    tie: Option<String>,
+) -> Result<String, String> {
     let cli = cli::resolve_cli()
         .ok_or_else(|| "ptpn CLI not found; build it with `just engines`.".to_string())?;
     let input = PathBuf::from(&path);
@@ -905,7 +955,7 @@ async fn allocate_system_model(
 ) -> Result<AllocationReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let artifact_input = system_model::write_model_tdg_artifact(&model, true, "alloc")?;
-        allocate_cores(artifact_input.display().to_string(), options)
+        allocate_cores_sync(artifact_input.display().to_string(), options)
     })
     .await
     .map_err(|e| format!("allocation worker failed: {e}"))?
@@ -931,6 +981,31 @@ async fn binary_list_passes(board_profile: Option<String>) -> Result<String, Str
     tauri::async_runtime::spawn_blocking(move || binary::list_passes(board_profile.as_deref()))
         .await
         .map_err(|e| format!("list-passes worker failed: {e}"))?
+}
+
+#[tauri::command]
+fn stage_board_profile(name: String, contents: String) -> Result<String, String> {
+    use std::hash::{Hash, Hasher};
+    let base = cli::artifact_directory()?;
+    let dir = base.join("managed-profiles");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("cannot create managed-profiles directory: {e}"))?;
+    let safe_name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+        .collect();
+    let stem = if safe_name.trim_matches('-').is_empty() {
+        "managed-board"
+    } else {
+        safe_name.trim_matches('-')
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    contents.hash(&mut hasher);
+    let digest = hasher.finish();
+    let target = dir.join(format!("{stem}-{digest:016x}.toml"));
+    std::fs::write(&target, &contents)
+        .map_err(|e| format!("cannot write managed board profile {}: {e}", target.display()))?;
+    Ok(target.display().to_string())
 }
 
 #[tauri::command]
@@ -1163,6 +1238,7 @@ pub fn run() {
                 .min_inner_size(1120.0, 720.0)
                 .resizable(true)
                 .theme(Some(tauri::Theme::Dark))
+                .background_color(tauri::window::Color(16, 20, 25, 255))
                 .data_directory(data_directory)
                 .build()?;
             Ok(())
@@ -1191,6 +1267,7 @@ pub fn run() {
             read_text_file,
             resolve_cli_path,
             resolve_elf2tdg_path,
+            stage_board_profile,
             startup_paths,
             workspace_delete_project,
             workspace_open_project,

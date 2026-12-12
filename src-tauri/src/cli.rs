@@ -1,6 +1,6 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -185,7 +185,7 @@ pub fn run_analysis(
         (path.to_path_buf(), None)
     };
 
-    let mut command = Command::new(cli);
+    let mut command = crate::engine::hidden_command(cli);
     command
         .arg("analyze")
         .arg("-f")
