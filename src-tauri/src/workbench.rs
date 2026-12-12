@@ -214,6 +214,9 @@ fn build_dag(result: &AnalysisResult, parsed: &ParsedModel) -> String {
     lines.push(rule());
     lines.push("CONFIGURATION".to_string());
     lines.push(format!("  policy              {}", parsed.config.policy));
+    for (core, pol) in &parsed.config.core_policies {
+        lines.push(format!("  core {core} policy       {pol}"));
+    }
     lines.push(format!("  cores               {}", parsed.config.num_cpus));
     lines.push(format!(
         "  cores / cpu         {}",
@@ -225,6 +228,7 @@ fn build_dag(result: &AnalysisResult, parsed: &ParsedModel) -> String {
 
     if !parsed.config.starts.is_empty()
         || !parsed.config.periodic.is_empty()
+        || !parsed.config.sporadic.is_empty()
         || !parsed.config.ends.is_empty()
     {
         lines.push(String::new());
@@ -235,8 +239,28 @@ fn build_dag(result: &AnalysisResult, parsed: &ParsedModel) -> String {
         for (task, period) in &parsed.config.periodic {
             lines.push(format!("  {}periodic  {}", fit(task, 18), number(*period)));
         }
+        for (task, mit, offset, jitter) in &parsed.config.sporadic {
+            lines.push(format!(
+                "  {}sporadic  mit {}  offset {}  jitter {}",
+                fit(task, 18),
+                number(*mit),
+                number(*offset),
+                number(*jitter)
+            ));
+        }
         for task in &parsed.config.ends {
             lines.push(format!("  {}end", fit(task, 18)));
+        }
+    }
+
+    if !parsed.config.chains.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("END-TO-END CHAINS  {}", parsed.config.chains.len()));
+        for (id, tasks, deadline) in &parsed.config.chains {
+            let dl = deadline
+                .map(|d| format!("  deadline {}", number(d)))
+                .unwrap_or_default();
+            lines.push(format!("  {}  {}{}", fit(id, 14), tasks.join(" -> "), dl));
         }
     }
 
@@ -884,6 +908,74 @@ fn build_report(result: &AnalysisResult, parsed: &ParsedModel, assumptions: &str
             } else {
                 tag("approximate")
             }
+        ));
+        if task.spin_wait > 0.0 || task.wcrt_lb.is_some() {
+            let lb = task.wcrt_lb.map(number).unwrap_or_else(|| "—".to_string());
+            lines.push(format!(
+                "    wcrt_lb {}  ·  spin_wait {}  ·  {}",
+                lb,
+                number(task.spin_wait),
+                if task.wcrt_evidence.is_empty() {
+                    "—"
+                } else {
+                    &task.wcrt_evidence
+                }
+            ));
+        }
+    }
+    if let Some(chains) = result.metrics.get("chains").and_then(Value::as_array) {
+        if !chains.is_empty() {
+            lines.push(String::new());
+            lines.push("END-TO-END CHAINS".to_string());
+            for chain in chains {
+                let id = chain.get("id").and_then(Value::as_str).unwrap_or("?");
+                let wcrt = chain
+                    .get("wcrt")
+                    .and_then(Value::as_f64)
+                    .map(number)
+                    .unwrap_or_else(|| "—".to_string());
+                let dl = chain
+                    .get("deadline")
+                    .and_then(Value::as_f64)
+                    .map(number)
+                    .unwrap_or_else(|| "—".to_string());
+                let verdict = chain
+                    .get("verdict")
+                    .and_then(Value::as_str)
+                    .unwrap_or("—");
+                lines.push(format!(
+                    "  {}  wcrt {}  deadline {}  [{}]",
+                    fit(id, 14),
+                    fit(&wcrt, 8),
+                    fit(&dl, 8),
+                    verdict
+                ));
+            }
+        }
+    }
+    if let (Some(lower), Some(explore), Some(m_ms)) = (
+        result.metrics.get("lowering_ms").and_then(Value::as_f64),
+        result.metrics.get("exploration_ms").and_then(Value::as_f64),
+        result.metrics.get("metrics_ms").and_then(Value::as_f64),
+    ) {
+        let clocks = result
+            .metrics
+            .get("peak_clock_dim")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mem = result
+            .metrics
+            .get("peak_memory_kb")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        lines.push(String::new());
+        lines.push(format!(
+            "TELEMETRY  lowering {}ms  ·  explore {}ms  ·  metrics {}ms  ·  clocks {}  ·  rss {} KB",
+            number(lower),
+            number(explore),
+            number(m_ms),
+            clocks,
+            mem
         ));
     }
     lines.push(String::new());

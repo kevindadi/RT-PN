@@ -152,12 +152,18 @@ pub fn parse_petri(text: &str) -> PetriNet {
             places.insert(place.id.clone(), net.places.len());
             net.places.push(place);
         } else {
+            let suspendable = label.contains("suspendable")
+                || raw
+                    .attributes
+                    .get("penwidth")
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .is_some_and(|w| w >= 2.0);
             let mut transition = Transition {
                 id: raw.id.clone(),
                 label: label.clone(),
                 core: int_from(&label, r"core\s*=\s*(-?\d+)").unwrap_or(-1),
                 priority: int_from(&label, r"(?:π|priority|prio)\s*=\s*(-?\d+)").unwrap_or(0),
-                suspendable: label.contains("suspendable"),
+                suspendable,
                 has_interval: false,
                 interval_min: 0.0,
                 interval_max: 0.0,

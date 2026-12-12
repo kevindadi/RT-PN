@@ -32,6 +32,12 @@ pub struct BinaryOptions {
     pub cpu: Option<String>,
     pub board_profile: Option<String>,
     pub freq: Option<String>,
+    #[serde(default)]
+    pub path_analysis: Option<String>,
+    #[serde(default)]
+    pub flowfacts: Vec<String>,
+    #[serde(default)]
+    pub require_safe: bool,
 }
 
 /// Static-analysis summaries produced by the active board profile.
@@ -44,6 +50,8 @@ pub struct BinaryAnalysis {
     pub data_cache: Option<Value>,
     pub data_memory: Option<Value>,
     pub branch_prediction: Option<Value>,
+    pub multicore: Option<Value>,
+    pub system_model: Option<Value>,
     pub caveats: Vec<String>,
 }
 
@@ -146,6 +154,7 @@ pub struct ElfWorkflow {
     pub timing: Value,
     pub roots: Vec<Value>,
     pub concurrency: Vec<Value>,
+    pub locks: Vec<Value>,
     pub function_rows: Vec<Value>,
     pub cfg_diagnostics: Vec<Value>,
     pub caveats: Vec<String>,
@@ -560,6 +569,24 @@ fn analysis_args(options: &BinaryOptions) -> Vec<String> {
         args.push("--freq".to_string());
         args.push(freq.to_string());
     }
+    if let Some(backend) = options
+        .path_analysis
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        args.push("--path-analysis".to_string());
+        args.push(backend.to_string());
+    }
+    for ff in &options.flowfacts {
+        let trimmed = ff.trim();
+        if !trimmed.is_empty() {
+            args.push("--flowfacts".to_string());
+            args.push(trimmed.to_string());
+        }
+    }
+    if options.require_safe {
+        args.push("--require-safe".to_string());
+    }
     args
 }
 
@@ -945,6 +972,11 @@ pub fn analyze(elf: &Path, options: &BinaryOptions) -> Result<ElfWorkflow, Strin
         .and_then(Value::as_array)
         .map(|items| items.iter().take(128).cloned().collect::<Vec<_>>())
         .unwrap_or_default();
+    let locks = cfg
+        .get("locks")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().take(128).cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
     let cfg_diagnostics = cfg
         .get("diagnostics")
         .and_then(Value::as_array)
@@ -1029,6 +1061,8 @@ pub fn analyze(elf: &Path, options: &BinaryOptions) -> Result<ElfWorkflow, Strin
     let data_cache = cfg.get("data_cache").cloned();
     let data_memory = cfg.get("data_memory").cloned();
     let branch_prediction = cfg.get("branch_prediction").cloned();
+    let multicore = cfg.get("multicore").cloned();
+    let system_model = cfg.get("system_model").cloned();
     let mut analysis_caveats = caveats.clone();
     for value in [
         &wcet,
@@ -1036,6 +1070,8 @@ pub fn analyze(elf: &Path, options: &BinaryOptions) -> Result<ElfWorkflow, Strin
         &data_cache,
         &data_memory,
         &branch_prediction,
+        &multicore,
+        &system_model,
     ]
     .into_iter()
     .flatten()
@@ -1056,6 +1092,8 @@ pub fn analyze(elf: &Path, options: &BinaryOptions) -> Result<ElfWorkflow, Strin
         data_cache,
         data_memory,
         branch_prediction,
+        multicore,
+        system_model,
         caveats: analysis_caveats,
     };
     let coverage = coverage(&cfg, &timing);
@@ -1080,12 +1118,507 @@ pub fn analyze(elf: &Path, options: &BinaryOptions) -> Result<ElfWorkflow, Strin
         timing,
         roots,
         concurrency,
+        locks,
         function_rows,
         cfg_diagnostics,
         caveats,
         analysis,
         coverage,
     })
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElfLockEventCandidate {
+    pub site: String,
+    pub operation: String,
+    pub api: String,
+    pub function_id: String,
+    pub suggested_lock: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElfTaskCandidate {
+    pub id: String,
+    pub name: String,
+    pub function_id: String,
+    pub address: String,
+    pub root_kind: String, // "task" | "isr" | "callback" | "startup" | "main"
+    pub suggested_kind: String,
+    pub included_by_default: bool,
+    pub core_id: i64,
+    pub irq_number: Option<i32>,
+    pub vector_number: Option<u32>,
+    pub bcet_cycles: Option<f64>,
+    pub wcet_cycles: f64,
+    pub time_ns: Option<f64>,
+    pub status: String, // "bounded" | "partial" | "unbounded" | "unknown"
+    pub confidence: String,
+    pub lock_events: Vec<ElfLockEventCandidate>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElfDependencyCandidate {
+    pub kind: String,
+    pub from_function: String,
+    pub to_function: String,
+    pub from_task: Option<String>,
+    pub to_task: Option<String>,
+    pub api: String,
+    pub confidence: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElfSystemCandidates {
+    pub artifact_path: String,
+    pub elf_path: String,
+    pub profile_sha256: Option<String>,
+    pub cores: u32,
+    pub core_id: i64,
+    pub frequency_hz: Option<f64>,
+    pub tasks: Vec<ElfTaskCandidate>,
+    pub dependencies: Vec<ElfDependencyCandidate>,
+    pub caveats: Vec<String>,
+}
+
+pub fn list_passes(board_profile: Option<&str>) -> Result<String, String> {
+    let program = resolve_elf2tdg().ok_or_else(|| {
+        "elf2tdg CLI not found. Set ELF2TDG_BIN, or build it with `just engines`.".to_string()
+    })?;
+    let mut command = Command::new(&program);
+    command.arg("--list-passes");
+    if let Some(profile) = board_profile.filter(|s| !s.trim().is_empty()) {
+        command.arg("--board-profile").arg(profile);
+    }
+    command.env("PATH", augmented_path(&program));
+    let output = command
+        .output()
+        .map_err(|e| format!("failed to invoke elf2tdg --list-passes: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+pub fn extract_system_candidates_from_artifact(
+    artifact_path: &Path,
+    elf_path: Option<&str>,
+) -> Result<ElfSystemCandidates, String> {
+    let source = fs::read_to_string(artifact_path)
+        .map_err(|e| format!("cannot read CFG artifact {}: {e}", artifact_path.display()))?;
+    let cfg: Value =
+        serde_json::from_str(&source).map_err(|e| format!("invalid CFG JSON: {e}"))?;
+    Ok(extract_system_candidates(&cfg, artifact_path, elf_path))
+}
+
+pub fn extract_system_candidates(
+    cfg: &Value,
+    artifact_path: &Path,
+    elf_path: Option<&str>,
+) -> ElfSystemCandidates {
+    let sys = cfg.get("system_model");
+    let wcet = cfg.get("wcet");
+    let mc = cfg.get("multicore");
+
+    let cores = sys
+        .and_then(|s| s.get("cores"))
+        .and_then(Value::as_u64)
+        .or_else(|| mc.and_then(|m| m.get("cores")).and_then(Value::as_u64))
+        .unwrap_or(1)
+        .max(1) as u32;
+    let core_id = sys
+        .and_then(|s| s.get("core_id"))
+        .and_then(Value::as_i64)
+        .or_else(|| mc.and_then(|m| m.get("core_id")).and_then(Value::as_i64))
+        .unwrap_or(0);
+
+    let frequency_hz = wcet
+        .and_then(|w| w.get("frequency_hz"))
+        .and_then(Value::as_f64)
+        .or_else(|| {
+            cfg.pointer("/timing/frequency_domains")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|d| d.get("hz"))
+                .and_then(Value::as_f64)
+        });
+
+    let profile_sha256 = cfg
+        .pointer("/timing/models/0/params/extras/board_profile_sha256")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    // Index functions for entry block BCET / fallback static sum & call reachability
+    let mut fn_by_id: HashMap<String, &Value> = HashMap::new();
+    let mut callees_by_fn: HashMap<String, Vec<String>> = HashMap::new();
+    if let Some(functions) = cfg.get("functions").and_then(Value::as_array) {
+        for func in functions {
+            if let Some(id) = func.get("id").and_then(Value::as_str) {
+                fn_by_id.insert(id.to_string(), func);
+                let mut callees = Vec::new();
+                if let Some(blocks) = func.get("blocks").and_then(Value::as_array) {
+                    for block in blocks {
+                        if let Some(calls) = block.get("calls").and_then(Value::as_array) {
+                            for call in calls {
+                                if let Some(target) = call
+                                    .get("target_function")
+                                    .or_else(|| call.get("target"))
+                                    .and_then(Value::as_str)
+                                {
+                                    callees.push(target.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                callees_by_fn.insert(id.to_string(), callees);
+            }
+        }
+    }
+
+    let reachable_fns = |entry_fn: &str| -> BTreeSet<String> {
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![entry_fn.to_string()];
+        while let Some(curr) = stack.pop() {
+            if !visited.insert(curr.clone()) {
+                continue;
+            }
+            if let Some(nexts) = callees_by_fn.get(&curr) {
+                for nxt in nexts {
+                    if !visited.contains(nxt) {
+                        stack.push(nxt.clone());
+                    }
+                }
+            }
+        }
+        visited
+    };
+
+    // Index WCET roots by function ID and name
+    let mut wcet_by_fn: HashMap<String, &Value> = HashMap::new();
+    if let Some(w_roots) = wcet.and_then(|w| w.get("roots")).and_then(Value::as_array) {
+        for item in w_roots {
+            if let Some(fid) = item.get("function").and_then(Value::as_str) {
+                wcet_by_fn.insert(fid.to_string(), item);
+            }
+        }
+    }
+
+    // Index lock events by containing function
+    let mut locks_by_fn: HashMap<String, Vec<ElfLockEventCandidate>> = HashMap::new();
+    let mut lock_counter = 1usize;
+    if let Some(raw_locks) = cfg.get("locks").and_then(Value::as_array) {
+        for ev in raw_locks {
+            let fn_id = ev
+                .get("function")
+                .or_else(|| ev.get("containing_function"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if fn_id.is_empty() {
+                continue;
+            }
+            let op = ev
+                .get("operation")
+                .or_else(|| ev.get("kind"))
+                .and_then(Value::as_str)
+                .unwrap_or("acquire")
+                .to_string();
+            let api = ev
+                .get("api")
+                .and_then(Value::as_str)
+                .unwrap_or("rtos_lock")
+                .to_string();
+            let site = ev
+                .get("site")
+                .or_else(|| ev.get("address"))
+                .and_then(Value::as_str)
+                .unwrap_or("-")
+                .to_string();
+            let prefix = if api.to_ascii_lowercase().contains("spin") {
+                "spin"
+            } else {
+                "mutex"
+            };
+            locks_by_fn
+                .entry(fn_id.clone())
+                .or_default()
+                .push(ElfLockEventCandidate {
+                    site,
+                    operation: op,
+                    api,
+                    function_id: fn_id,
+                    suggested_lock: format!("{prefix}_{lock_counter}"),
+                });
+            lock_counter += 1;
+        }
+    }
+
+    let sanitize_task_id = |raw: &str, idx: usize| -> String {
+        let mut out: String = raw
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+            .collect();
+        while out.contains("__") {
+            out = out.replace("__", "_");
+        }
+        let trimmed = out.trim_matches('_').to_string();
+        if trimmed.is_empty() {
+            format!("task_{idx}")
+        } else if trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            format!("t_{trimmed}")
+        } else {
+            trimmed
+        }
+    };
+
+    // Estimate conservative entry-block lower bound & static sum fallback from function CFG
+    let estimate_fn_cycles = |fn_id: &str| -> (Option<f64>, f64) {
+        let Some(func) = fn_by_id.get(fn_id) else {
+            return (None, 1.0);
+        };
+        let Some(blocks) = func.get("blocks").and_then(Value::as_array) else {
+            return (None, 1.0);
+        };
+        let entry_id = func.get("entry").and_then(Value::as_str);
+        let mut entry_min: Option<f64> = None;
+        let mut sum_max = 0.0f64;
+        for blk in blocks {
+            let bid = blk.get("id").and_then(Value::as_str);
+            if let Some(cyc) = blk.get("cycles") {
+                if let Some(lo) = cyc.get("min").and_then(Value::as_f64) {
+                    if entry_id.is_some() && bid == entry_id {
+                        entry_min = Some(lo);
+                    } else if entry_min.is_none() {
+                        entry_min = Some(lo);
+                    }
+                }
+                if let Some(hi) = cyc.get("max").and_then(Value::as_f64) {
+                    sum_max += hi;
+                }
+            }
+        }
+        (entry_min, sum_max.max(1.0))
+    };
+
+    let mut tasks = Vec::new();
+    let mut fn_to_task_id: HashMap<String, String> = HashMap::new();
+    let mut used_ids = BTreeSet::new();
+
+    if let Some(raw_roots) = cfg.get("roots").and_then(Value::as_array) {
+        for (idx, root) in raw_roots.iter().enumerate() {
+            let fn_id = root
+                .get("function")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if fn_id.is_empty() {
+                continue;
+            }
+            let root_kind = root
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("task")
+                .to_ascii_lowercase();
+            // Skip discovery-only symbol roots if kind is not an execution root
+            if !matches!(
+                root_kind.as_str(),
+                "task" | "isr" | "callback" | "startup" | "main"
+            ) {
+                continue;
+            }
+            let raw_name = root
+                .get("name")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    fn_by_id
+                        .get(&fn_id)
+                        .and_then(|f| f.get("primary_name"))
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or(&fn_id);
+            let mut task_id = sanitize_task_id(raw_name, idx);
+            if !used_ids.insert(task_id.clone()) {
+                task_id = format!("{task_id}_{idx}");
+                used_ids.insert(task_id.clone());
+            }
+
+            let (est_min, est_sum_max) = estimate_fn_cycles(&fn_id);
+            let wcet_entry = wcet_by_fn.get(&fn_id);
+            let wcet_cycles = wcet_entry
+                .and_then(|w| w.get("cycles"))
+                .and_then(Value::as_f64)
+                .unwrap_or(est_sum_max);
+            let time_ns = wcet_entry
+                .and_then(|w| w.get("time_ns"))
+                .and_then(Value::as_f64);
+            let status = wcet_entry
+                .and_then(|w| w.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or(if wcet.is_some() { "unknown" } else { "partial" })
+                .to_string();
+            let bcet_cycles = est_min.map(|lo| lo.min(wcet_cycles));
+
+            let suggested_kind = match root_kind.as_str() {
+                "isr" => "interrupt".to_string(),
+                "task" => "periodic".to_string(),
+                "callback" => "aperiodic".to_string(),
+                _ => "normal".to_string(),
+            };
+            let included_by_default = matches!(root_kind.as_str(), "task" | "isr" | "callback");
+
+            let reach = reachable_fns(&fn_id);
+            let mut lock_events = Vec::new();
+            for rfn in reach {
+                if let Some(evs) = locks_by_fn.get(&rfn) {
+                    for ev in evs {
+                        if ev.operation.contains("acquire") || ev.operation == "lock" {
+                            lock_events.push(ev.clone());
+                        }
+                    }
+                }
+            }
+
+            let address = fn_by_id
+                .get(&fn_id)
+                .and_then(|f| f.get("address"))
+                .and_then(Value::as_str)
+                .unwrap_or("-")
+                .to_string();
+            let confidence = root
+                .get("confidence")
+                .and_then(Value::as_str)
+                .unwrap_or("medium")
+                .to_string();
+            let irq_number = root
+                .get("irq")
+                .and_then(Value::as_i64)
+                .map(|n| n as i32);
+            let vector_number = root
+                .get("vector")
+                .and_then(Value::as_u64)
+                .map(|n| n as u32);
+
+            fn_to_task_id.insert(fn_id.clone(), task_id.clone());
+            tasks.push(ElfTaskCandidate {
+                id: task_id,
+                name: raw_name.to_string(),
+                function_id: fn_id,
+                address,
+                root_kind,
+                suggested_kind,
+                included_by_default,
+                core_id,
+                irq_number,
+                vector_number,
+                bcet_cycles,
+                wcet_cycles,
+                time_ns,
+                status,
+                confidence,
+                lock_events,
+            });
+        }
+    }
+
+    // If none of the roots were concurrent, enable startup/main by default (matching system_model fallback)
+    if !tasks.is_empty() && !tasks.iter().any(|t| t.included_by_default) {
+        for t in &mut tasks {
+            t.included_by_default = true;
+        }
+    }
+
+    // Extract concurrency dependencies
+    let mut dependencies = Vec::new();
+    let raw_deps = sys
+        .and_then(|s| s.get("dependencies"))
+        .and_then(Value::as_array)
+        .or_else(|| cfg.get("concurrency").and_then(Value::as_array));
+    if let Some(items) = raw_deps {
+        for dep in items {
+            let kind = dep
+                .get("kind")
+                .or_else(|| dep.pointer("/operation/kind"))
+                .and_then(Value::as_str)
+                .unwrap_or("spawn")
+                .to_string();
+            let from_fn = dep
+                .get("from")
+                .or_else(|| dep.get("caller"))
+                .or_else(|| dep.get("function"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let to_fn = dep
+                .get("to")
+                .or_else(|| dep.pointer("/operation/entry"))
+                .or_else(|| dep.get("target"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if from_fn.is_empty() || to_fn.is_empty() {
+                continue;
+            }
+            // Map caller function to containing root task if caller isn't directly a root
+            let from_task = fn_to_task_id.get(&from_fn).cloned().or_else(|| {
+                tasks
+                    .iter()
+                    .find(|cand| reachable_fns(&cand.function_id).contains(&from_fn))
+                    .map(|cand| cand.id.clone())
+            });
+            let to_task = fn_to_task_id.get(&to_fn).cloned();
+            let api = dep
+                .get("api")
+                .or_else(|| dep.pointer("/operation/api"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let confidence = dep
+                .get("confidence")
+                .and_then(Value::as_str)
+                .unwrap_or("medium")
+                .to_string();
+            dependencies.push(ElfDependencyCandidate {
+                kind,
+                from_function: from_fn,
+                to_function: to_fn,
+                from_task,
+                to_task,
+                api,
+                confidence,
+            });
+        }
+    }
+
+    let mut caveats = Vec::new();
+    if let Some(sys_caveats) = sys.and_then(|s| s.get("caveats")).and_then(Value::as_array) {
+        for c in sys_caveats.iter().filter_map(Value::as_str) {
+            caveats.push(c.to_string());
+        }
+    }
+    let resolved_elf = elf_path
+        .map(str::to_string)
+        .or_else(|| {
+            cfg.pointer("/image/path")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+
+    ElfSystemCandidates {
+        artifact_path: artifact_path.display().to_string(),
+        elf_path: resolved_elf,
+        profile_sha256,
+        cores,
+        core_id,
+        frequency_hz,
+        tasks,
+        dependencies,
+        caveats,
+    }
 }
 
 #[cfg(test)]
@@ -1147,6 +1680,9 @@ mod tests {
             cpu: Some("cortex-m4".to_string()),
             board_profile: Some("board.toml".to_string()),
             freq: Some("168MHz".to_string()),
+            path_analysis: Some("ipet".to_string()),
+            flowfacts: vec!["loops.ff".to_string()],
+            require_safe: true,
         };
         let args = cfg_json_args(input, Path::new("art/fw.cfg.json"), &options);
         assert!(args
@@ -1157,9 +1693,23 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|pair| pair[0] == "--freq" && pair[1] == "168MHz"));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--path-analysis" && pair[1] == "ipet"));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--flowfacts" && pair[1] == "loops.ff"));
+        assert!(args.iter().any(|arg| arg == "--require-safe"));
         // The ELF loader view must not receive timing/board flags.
         let loader = elf_view_args(input, Path::new("art/fw.elf.mmd"), &options);
-        for flag in ["--cpu", "--board-profile", "--freq"] {
+        for flag in [
+            "--cpu",
+            "--board-profile",
+            "--freq",
+            "--path-analysis",
+            "--flowfacts",
+            "--require-safe",
+        ] {
             assert!(!loader.iter().any(|arg| arg == flag), "loader got {flag}");
         }
     }

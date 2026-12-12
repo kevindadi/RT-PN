@@ -4,6 +4,7 @@ mod dot;
 mod engine;
 mod graph;
 mod model;
+mod system_model;
 mod workbench;
 mod workspace;
 
@@ -161,6 +162,8 @@ struct PendingMeasurement {
     expected_segments: Option<u64>,
     line: Option<u64>,
     column: Option<u64>,
+    locks: Option<Vec<String>>,
+    wcet_method: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -192,23 +195,54 @@ fn json_from_stdout(output: &std::process::Output) -> Option<serde_json::Value> 
     serde_json::from_str(&text[start..]).ok()
 }
 
+fn ensure_tdg_json_input(path: &Path, allow_pending: bool) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "rtsl" | "dot" | "gv") {
+        let model = system_model::import_file(path)?;
+        let tdg_val = system_model::to_tdg_json_with_options(&model, false, allow_pending)?;
+        let dir = cli::artifact_directory()?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let stem = path.file_stem().and_then(|v| v.to_str()).unwrap_or("model");
+        let temp = dir.join(format!("{stem}.tmp-{}-{stamp}.tdg.json", std::process::id()));
+        let encoded = serde_json::to_string_pretty(&tdg_val)
+            .map_err(|e| format!("cannot serialize TDG JSON: {e}"))?;
+        std::fs::write(&temp, encoded)
+            .map_err(|e| format!("cannot write {}: {e}", temp.display()))?;
+        Ok((temp.clone(), Some(temp)))
+    } else {
+        Ok((path.to_path_buf(), None))
+    }
+}
+
 #[tauri::command]
 fn pending_timings(path: String) -> Result<Vec<PendingMeasurement>, String> {
     let cli = cli::resolve_cli()
         .ok_or_else(|| "ptpn CLI not found; build it with `just engines`.".to_string())?;
     let input = PathBuf::from(&path);
+    let (tdg_input, cleanup) = ensure_tdg_json_input(&input, true)?;
     let working_directory = input.parent().map(std::path::Path::to_path_buf);
     let output = run_tool_output(
         &cli,
         &[
             std::ffi::OsStr::new("check"),
             std::ffi::OsStr::new("-f"),
-            input.as_os_str(),
+            tdg_input.as_os_str(),
             std::ffi::OsStr::new("--diagnostics"),
             std::ffi::OsStr::new("json"),
         ],
         working_directory.as_deref(),
-    )?;
+    );
+    if let Some(temp) = cleanup {
+        let _ = std::fs::remove_file(temp);
+    }
+    let output = output?;
     let envelope = json_from_stdout(&output)
         .ok_or_else(|| "ptpn check did not produce a JSON envelope".to_string())?;
     let measurements = envelope
@@ -238,91 +272,32 @@ fn pending_timings(path: String) -> Result<Vec<PendingMeasurement>, String> {
                 .get("inject")
                 .and_then(|inject| inject.get("column"))
                 .and_then(|value| value.as_u64()),
+            locks: measurement
+                .get("locks")
+                .and_then(|value| value.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                }),
+            wcet_method: measurement
+                .get("wcet_method")
+                .and_then(|value| value.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
         })
         .collect())
 }
 
 #[tauri::command]
 fn fill_timings(path: String, values: serde_json::Value) -> Result<FilledSource, String> {
-    let cli = cli::resolve_cli()
-        .ok_or_else(|| "ptpn CLI not found; build it with `just engines`.".to_string())?;
     let input = PathBuf::from(&path);
-    let directory = cli::artifact_directory()?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let stem = input
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("model");
-    let values_path = directory.join(format!("{stem}.values-{stamp}.json"));
-    let filled_path = directory.join(format!("{stem}.filled-{stamp}.rtsl"));
-    let values_source = serde_json::to_string_pretty(&values)
-        .map_err(|error| format!("cannot encode timing values: {error}"))?;
-    std::fs::write(&values_path, values_source)
-        .map_err(|error| format!("cannot write {}: {error}", values_path.display()))?;
-
-    let working_directory = input.parent().map(std::path::Path::to_path_buf);
-    let output = run_tool_output(
-        &cli,
-        &[
-            std::ffi::OsStr::new("fill"),
-            std::ffi::OsStr::new("-f"),
-            input.as_os_str(),
-            std::ffi::OsStr::new("--values"),
-            values_path.as_os_str(),
-            std::ffi::OsStr::new("--diagnostics"),
-            std::ffi::OsStr::new("json"),
-        ],
-        working_directory.as_deref(),
-    )?;
-    let envelope = json_from_stdout(&output)
-        .ok_or_else(|| "ptpn fill did not produce a JSON envelope".to_string())?;
-    if envelope.get("ok").and_then(|value| value.as_bool()) != Some(true) {
-        let diagnostics = envelope
-            .get("diagnostics")
-            .and_then(|value| value.as_array())
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| item.get("message").and_then(|value| value.as_str()))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
-        return Err(if diagnostics.is_empty() {
-            "ptpn fill failed".to_string()
-        } else {
-            diagnostics
-        });
-    }
-    let result = envelope.get("result").cloned().unwrap_or_default();
-    let source = result
-        .get("source")
-        .and_then(|value| value.as_str())
-        .ok_or_else(|| "ptpn fill returned no patched source".to_string())?;
-    std::fs::write(&filled_path, source)
-        .map_err(|error| format!("cannot write {}: {error}", filled_path.display()))?;
+    let (filled_path, filled, remaining_pending) =
+        system_model::fill_timings_in_file(&input, &values)?;
     Ok(FilledSource {
         path: filled_path.display().to_string(),
-        filled: result
-            .get("filled")
-            .and_then(|value| value.as_array())
-            .map(|items| items.len())
-            .or_else(|| result.get("filled").and_then(|value| value.as_u64()).map(|n| n as usize))
-            .unwrap_or(0),
-        remaining_pending: result
-            .get("remaining_pending")
-            .and_then(|value| value.as_array())
-            .map(|items| items.len())
-            .or_else(|| {
-                result
-                    .get("remaining_pending")
-                    .and_then(|value| value.as_u64())
-                    .map(|n| n as usize)
-            })
-            .unwrap_or(0),
+        filled,
+        remaining_pending,
     })
 }
 
@@ -333,9 +308,21 @@ struct AnalysisOptions {
     max_memory_mb: Option<u64>,
     policy: Option<String>,
     tie: Option<String>,
+    reduction: Option<String>,
+    canonicalization: Option<String>,
+    extrapolation: Option<bool>,
+    horizon: Option<u64>,
+    stop_on_miss: Option<bool>,
+    certify_periodic: Option<bool>,
+    check_max_suspension: Option<bool>,
+    max_suspension_threshold: Option<f64>,
+    max_suspension_task: Option<String>,
+    recovery_cost: Option<u64>,
+    priority_wcrt_task: Option<String>,
+    response_dominance_task: Option<String>,
 }
 
-/// Values accepted by `ptpn --policy` (docs/ptpn/usage.md, "Scheduling policies").
+/// Values accepted by `ptpn --policy` (TDG schedule policies).
 const SCHEDULING_POLICIES: [&str; 11] = [
     "fixed",
     "fixed_prior_with_resume",
@@ -372,12 +359,44 @@ impl AnalysisOptions {
         if !tie.is_empty() && tie != "fifo" && tie != "arbitrary" {
             return Err(format!("unknown tie mode `{tie}` (expected fifo or arbitrary)"));
         }
+        let reduction = self.reduction.unwrap_or_default();
+        if !reduction.is_empty()
+            && !matches!(
+                reduction.as_str(),
+                "none" | "upper-bound" | "cone" | "symmetry" | "screen"
+            )
+        {
+            return Err(format!("unknown reduction mode `{reduction}`"));
+        }
+        let canonicalization = self.canonicalization.unwrap_or_default();
+        if !canonicalization.is_empty()
+            && !matches!(
+                canonicalization.as_str(),
+                "equality" | "max-lower" | "intersection"
+            )
+        {
+            return Err(format!(
+                "unknown canonicalization mode `{canonicalization}`"
+            ));
+        }
         Ok(cli::RunOptions {
             max_states,
             timeout_secs,
             max_memory_mb,
             policy,
             tie,
+            reduction,
+            canonicalization,
+            extrapolation: self.extrapolation.unwrap_or(false),
+            horizon: self.horizon.filter(|&h| h > 0),
+            stop_on_miss: self.stop_on_miss.unwrap_or(false),
+            certify_periodic: self.certify_periodic.unwrap_or(false),
+            check_max_suspension: self.check_max_suspension.unwrap_or(false),
+            max_suspension_threshold: self.max_suspension_threshold.filter(|v| *v >= 0.0),
+            max_suspension_task: self.max_suspension_task.unwrap_or_default(),
+            recovery_cost: self.recovery_cost,
+            priority_wcrt_task: self.priority_wcrt_task.unwrap_or_default(),
+            response_dominance_task: self.response_dominance_task.unwrap_or_default(),
         })
     }
 }
@@ -401,15 +420,35 @@ fn probe_version(path: &std::path::Path) -> Option<String> {
         .arg("--version")
         .output()
         .ok()?;
-    let text = if output.stdout.is_empty() {
-        String::from_utf8_lossy(&output.stderr).to_string()
-    } else {
-        String::from_utf8_lossy(&output.stdout).to_string()
-    };
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(str::to_string)
+    if output.status.success() {
+        let text = if output.stdout.is_empty() {
+            String::from_utf8_lossy(&output.stderr).to_string()
+        } else {
+            String::from_utf8_lossy(&output.stdout).to_string()
+        };
+        if let Some(line) = text.lines().map(str::trim).find(|line| !line.is_empty()) {
+            return Some(line.to_string());
+        }
+    }
+    let help = std::process::Command::new(path)
+        .arg("--help")
+        .output()
+        .ok()?;
+    if help.status.success() {
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if name.eq_ignore_ascii_case("ptpn") {
+            return Some("2.0.0".to_string());
+        }
+        return String::from_utf8_lossy(&help.stdout)
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_string);
+    }
+    None
 }
 
 #[tauri::command]
@@ -648,17 +687,18 @@ fn binary_profiles() -> Result<Vec<BinaryProfile>, String> {
     Ok(profiles)
 }
 
-/// `ptpn describe`: the analyzer's own restatement of the effective scheduling
+/// `ptpn inspect`: the analyzer's own restatement of the effective scheduling
 /// semantics (computed priorities, cores, lock nesting, release bindings).
 #[tauri::command]
 fn describe_model(path: String, policy: Option<String>, tie: Option<String>) -> Result<String, String> {
     let cli = cli::resolve_cli()
         .ok_or_else(|| "ptpn CLI not found; build it with `just engines`.".to_string())?;
     let input = PathBuf::from(&path);
+    let (tdg_input, cleanup) = ensure_tdg_json_input(&input, true)?;
     let mut arguments: Vec<std::ffi::OsString> = vec![
-        "describe".into(),
+        "inspect".into(),
         "-f".into(),
-        input.as_os_str().to_os_string(),
+        tdg_input.as_os_str().to_os_string(),
         "--diagnostics".into(),
         "json".into(),
     ];
@@ -672,9 +712,13 @@ fn describe_model(path: String, policy: Option<String>, tie: Option<String>) -> 
     }
     let borrowed: Vec<&std::ffi::OsStr> = arguments.iter().map(std::ffi::OsString::as_os_str).collect();
     let working_directory = input.parent().map(std::path::Path::to_path_buf);
-    let output = run_tool_output(&cli, &borrowed, working_directory.as_deref())?;
+    let output = run_tool_output(&cli, &borrowed, working_directory.as_deref());
+    if let Some(temp) = cleanup {
+        let _ = std::fs::remove_file(temp);
+    }
+    let output = output?;
     let envelope = json_from_stdout(&output)
-        .ok_or_else(|| "ptpn describe did not produce a JSON envelope".to_string())?;
+        .ok_or_else(|| "ptpn inspect did not produce a JSON envelope".to_string())?;
     if envelope.get("ok").and_then(|value| value.as_bool()) != Some(true) {
         let diagnostics = envelope
             .get("diagnostics")
@@ -688,7 +732,7 @@ fn describe_model(path: String, policy: Option<String>, tie: Option<String>) -> 
             })
             .unwrap_or_default();
         return Err(if diagnostics.is_empty() {
-            "ptpn describe failed".to_string()
+            "ptpn inspect failed".to_string()
         } else {
             diagnostics
         });
@@ -728,12 +772,165 @@ fn startup_paths() -> Vec<String> {
             let lower = arg.to_ascii_lowercase();
             lower.ends_with(".rtsl")
                 || lower.ends_with(".json")
+                || lower.ends_with(".dot")
+                || lower.ends_with(".gv")
+                || lower.ends_with(".rtpn")
                 || lower.ends_with(".ptpn")
                 || lower.ends_with(".elf")
                 || lower.ends_with(".out")
                 || lower.ends_with(".axf")
         })
         .collect()
+}
+
+#[tauri::command]
+fn model_import(path: String) -> Result<system_model::SystemModel, String> {
+    system_model::import_file(Path::new(&path))
+}
+
+#[tauri::command]
+fn model_import_text(
+    source: String,
+    format: String,
+    name: Option<String>,
+) -> Result<system_model::SystemModel, String> {
+    let fallback = name.unwrap_or_else(|| "system_model".to_string());
+    system_model::import_text(&source, &format, None, &fallback)
+}
+
+#[tauri::command]
+fn model_export(
+    model: system_model::SystemModel,
+    format: String,
+    path: Option<String>,
+) -> Result<String, String> {
+    let text = match format.trim().to_ascii_lowercase().as_str() {
+        "json" | "tdg" => {
+            let value = system_model::to_tdg_json(&model, true)?;
+            serde_json::to_string_pretty(&value)
+                .map_err(|e| format!("cannot format TDG JSON: {e}"))?
+        }
+        "dot" | "gv" => system_model::to_dot(&model),
+        _ => system_model::to_rtsl(&model),
+    };
+    if let Some(target) = path.filter(|s| !s.trim().is_empty()) {
+        std::fs::write(&target, &text).map_err(|e| format!("cannot write {target}: {e}"))?;
+    }
+    Ok(text)
+}
+
+#[tauri::command]
+async fn model_validate(
+    model: system_model::SystemModel,
+    policy: Option<String>,
+) -> Result<Vec<system_model::ModelDiagnostic>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        system_model::validate_model(&model, policy.as_deref())
+    })
+    .await
+    .map_err(|e| format!("validation worker failed: {e}"))?
+}
+
+#[tauri::command]
+async fn model_describe(
+    model: system_model::SystemModel,
+    policy: Option<String>,
+    tie: Option<String>,
+) -> Result<system_model::ModelDescription, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        system_model::describe_system_model(&model, policy.as_deref(), tie.as_deref())
+    })
+    .await
+    .map_err(|e| format!("describe worker failed: {e}"))?
+}
+
+#[tauri::command]
+async fn analyze_system_model(
+    model: system_model::SystemModel,
+    options: Option<AnalysisOptions>,
+    app: tauri::AppHandle,
+    state: State<'_, RunState>,
+) -> Result<AnalysisPayload, String> {
+    let mut budgets = options.unwrap_or_default().resolved()?;
+    if budgets.policy.is_empty() && !model.policy.is_empty() {
+        budgets.policy = model.policy.clone();
+    }
+    state.cancel.store(false, Ordering::Relaxed);
+    let cancel = Arc::clone(&state.cancel);
+    tauri::async_runtime::spawn_blocking(move || {
+        let cli_path = cli::resolve_cli().ok_or_else(|| {
+            "ptpn CLI not found. Set PTPN_BIN or build the C++ analyzer.".to_string()
+        })?;
+        let artifact_input = system_model::write_model_tdg_artifact(&model, false, "run")?;
+        let started = std::time::Instant::now();
+        let mut result =
+            cli::run_analysis(&cli_path, &artifact_input, &budgets, &cancel, |line| {
+                let _ = app.emit(
+                    "analysis-log",
+                    serde_json::json!({
+                        "line": line,
+                        "elapsed_ms": started.elapsed().as_millis(),
+                    }),
+                );
+            });
+        result.workflow_label = if model.origin.kind == "elf" {
+            "BINARY-BRIDGED · TDG".to_string()
+        } else {
+            format!("MODEL · {}", model.origin.kind.to_ascii_uppercase())
+        };
+        let docs = workbench::render(&result);
+        let ptpn_graph = result.net.valid.then(|| Graph::from_petri(&result.net));
+        let state_graph = result.scg.valid.then(|| Graph::from_state(&result.scg));
+        let (deadlock_trace, deadlock_graph) = match deadlock_trace(&result) {
+            Some((steps, graph)) => (Some(steps), Some(graph)),
+            None => (None, None),
+        };
+        Ok(AnalysisPayload {
+            result,
+            docs,
+            ptpn_graph,
+            state_graph,
+            deadlock_trace,
+            deadlock_graph,
+        })
+    })
+    .await
+    .map_err(|e| format!("analysis worker failed: {e}"))?
+}
+
+#[tauri::command]
+async fn allocate_system_model(
+    model: system_model::SystemModel,
+    options: Option<AllocateOptions>,
+) -> Result<AllocationReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let artifact_input = system_model::write_model_tdg_artifact(&model, true, "alloc")?;
+        allocate_cores(artifact_input.display().to_string(), options)
+    })
+    .await
+    .map_err(|e| format!("allocation worker failed: {e}"))?
+}
+
+#[tauri::command]
+async fn binary_system_model(
+    artifact_path: String,
+    elf_path: Option<String>,
+) -> Result<binary::ElfSystemCandidates, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        binary::extract_system_candidates_from_artifact(
+            Path::new(&artifact_path),
+            elf_path.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("ELF system-model worker failed: {e}"))?
+}
+
+#[tauri::command]
+async fn binary_list_passes(board_profile: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || binary::list_passes(board_profile.as_deref()))
+        .await
+        .map_err(|e| format!("list-passes worker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -972,15 +1169,24 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             allocate_cores,
+            allocate_system_model,
             analyze_model,
+            analyze_system_model,
             analyze_elf,
             binary_function,
+            binary_list_passes,
             binary_profiles,
+            binary_system_model,
             cancel_analysis,
             describe_model,
             engine_health,
             example_base,
             fill_timings,
+            model_describe,
+            model_export,
+            model_import,
+            model_import_text,
+            model_validate,
             pending_timings,
             read_text_file,
             resolve_cli_path,

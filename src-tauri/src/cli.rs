@@ -7,9 +7,8 @@ use std::time::Instant;
 use crate::dot;
 use crate::model::AnalysisResult;
 
-/// Resource budget for one analyzer run. State-class exploration can blow up
-/// on adversarial models, so both limits are always passed to the engine.
-#[derive(Clone, Debug)]
+/// Resource budget and solver options for one analyzer run.
+#[derive(Clone, Debug, Default)]
 pub struct RunOptions {
     pub max_states: u64,
     pub timeout_secs: u64,
@@ -18,20 +17,27 @@ pub struct RunOptions {
     pub policy: String,
     /// `fifo` or `arbitrary`; empty keeps the engine default.
     pub tie: String,
+    /// `none`, `upper-bound`, `cone`, `symmetry`, or `screen`.
+    pub reduction: String,
+    /// `equality`, `max-lower`, or `intersection`.
+    pub canonicalization: String,
+    pub extrapolation: bool,
+    pub horizon: Option<u64>,
+    pub stop_on_miss: bool,
+    pub certify_periodic: bool,
+    pub check_max_suspension: bool,
+    pub max_suspension_threshold: Option<f64>,
+    pub max_suspension_task: String,
+    pub recovery_cost: Option<u64>,
+    pub priority_wcrt_task: String,
+    pub response_dominance_task: String,
 }
 
-fn subcommand_for(path: &Path) -> &'static str {
-    match path
-        .extension()
+fn extension_lower(path: &Path) -> String {
+    path.extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
-        .as_str()
-    {
-        "rtsl" => "rtsl",
-        "ptpn" => "ptpn",
-        _ => "tdg",
-    }
 }
 
 fn writable_directory(path: PathBuf) -> Option<PathBuf> {
@@ -145,14 +151,47 @@ pub fn run_analysis(
     let scg_path = run_dir.join(format!("{base}.scg.dot"));
     let metrics_path = run_dir.join(format!("{base}.metrics.json"));
     let wcet_path = run_dir.join(format!("{base}.wcet.json"));
-    let tdg_path = run_dir.join(format!("{base}.tdg.json"));
+    let mermaid_path = run_dir.join(format!("{base}.tdg.mmd"));
 
-    let subcommand = subcommand_for(path);
+    let ext = extension_lower(path);
+    if ext == "ptpn" {
+        result.error = "PrioritizedTPN v2.0 removed raw `.ptpn` CLI input; import or convert to TDG JSON / RTSL / DOT instead.".to_string();
+        return result;
+    }
+
+    let (effective_input, converted_tdg_json) = if matches!(ext.as_str(), "rtsl" | "dot" | "gv") {
+        let model = match crate::system_model::import_file(path) {
+            Ok(model) => model,
+            Err(error) => {
+                result.error = error;
+                return result;
+            }
+        };
+        let tdg_val = match crate::system_model::to_tdg_json(&model, false) {
+            Ok(val) => val,
+            Err(error) => {
+                result.error = error;
+                return result;
+            }
+        };
+        let converted_path = run_dir.join(format!("{base}.converted.tdg.json"));
+        let encoded = serde_json::to_string_pretty(&tdg_val).unwrap_or_default();
+        if let Err(error) = std::fs::write(&converted_path, encoded) {
+            result.error = format!("cannot write {}: {error}", converted_path.display());
+            return result;
+        }
+        (converted_path, Some(tdg_val))
+    } else {
+        (path.to_path_buf(), None)
+    };
+
     let mut command = Command::new(cli);
     command
-        .arg(subcommand)
+        .arg("analyze")
         .arg("-f")
-        .arg(path)
+        .arg(&effective_input)
+        .arg("--export-tdg")
+        .arg(&mermaid_path)
         .arg("--export-ptpn")
         .arg(&ptpn_path)
         .arg("--export-scg")
@@ -175,8 +214,48 @@ pub fn run_analysis(
     if !options.tie.is_empty() {
         command.arg("--tie").arg(&options.tie);
     }
-    if subcommand == "rtsl" {
-        command.arg("--export-tdg").arg(&tdg_path);
+    if !options.reduction.is_empty() {
+        command.arg("--reduction").arg(&options.reduction);
+    }
+    if !options.canonicalization.is_empty() {
+        command.arg("--canonicalization").arg(&options.canonicalization);
+    }
+    if options.extrapolation {
+        command.arg("--extrapolation");
+    }
+    if let Some(horizon) = options.horizon {
+        command.arg("--horizon").arg(horizon.to_string());
+    }
+    if options.stop_on_miss {
+        command.arg("--stop-on-miss");
+    }
+    if options.certify_periodic {
+        command.arg("--certify-periodic");
+    }
+    if options.check_max_suspension {
+        command.arg("--check-max-suspension");
+    }
+    if let Some(threshold) = options.max_suspension_threshold {
+        command
+            .arg("--max-suspension-threshold")
+            .arg(threshold.to_string());
+    }
+    if !options.max_suspension_task.is_empty() {
+        command
+            .arg("--max-suspension-task")
+            .arg(&options.max_suspension_task);
+    }
+    if let Some(cost) = options.recovery_cost {
+        command.arg("--recovery-cost").arg(cost.to_string());
+    }
+    if !options.priority_wcrt_task.is_empty() {
+        command
+            .arg("--priority-wcrt")
+            .arg(&options.priority_wcrt_task);
+    } else if !options.response_dominance_task.is_empty() {
+        command
+            .arg("--response-dominance")
+            .arg(&options.response_dominance_task);
     }
     if let Some(parent) = path.parent() {
         command.current_dir(parent);
@@ -279,22 +358,18 @@ pub fn run_analysis(
         }
     }
 
-    let tdg_text = if subcommand == "rtsl" {
-        std::fs::read_to_string(&tdg_path).unwrap_or_default()
-    } else if subcommand == "tdg" {
-        std::fs::read_to_string(path).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    if !tdg_text.is_empty() {
+    result.tdg_mermaid = std::fs::read_to_string(&mermaid_path).unwrap_or_default();
+    if let Some(tdg_val) = converted_tdg_json {
+        result.tdg = tdg_val;
+    } else if let Ok(tdg_text) = std::fs::read_to_string(&effective_input) {
         if let Ok(value) = serde_json::from_str(&tdg_text) {
             result.tdg = value;
         }
     }
 
-    result.workflow_label = match subcommand {
+    result.workflow_label = match ext.as_str() {
         "rtsl" => "SPEC-FIRST · RTSL".to_string(),
-        "ptpn" => "MANUAL NET · PTPN".to_string(),
+        "dot" | "gv" => "SPEC-FIRST · DOT".to_string(),
         _ => "SPEC-FIRST · TDG".to_string(),
     };
 

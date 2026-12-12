@@ -72,6 +72,7 @@ pub struct AnalysisResult {
     pub scg: StateGraph,
     pub metrics: Value,
     pub tdg: Value,
+    pub tdg_mermaid: String,
     pub workflow_label: String,
     pub binary_artifact: String,
     pub exit_code: Option<i32>,
@@ -96,6 +97,8 @@ pub struct TaskInfo {
     pub bcet: f64,
     pub wcet: f64,
     pub wcrt: f64,
+    pub wcrt_lb: Option<f64>,
+    pub bcrt: Option<f64>,
     pub deadline: f64,
     pub period: f64,
     pub slack: f64,
@@ -103,10 +106,14 @@ pub struct TaskInfo {
     pub preemptions: i64,
     pub interference: f64,
     pub blocking: f64,
+    pub spin_wait: f64,
+    pub initial_wait: f64,
     pub observed: bool,
     pub missed: bool,
     pub capped: bool,
     pub wcrt_exact: bool,
+    pub wcrt_evidence: String,
+    pub verdict: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -126,6 +133,9 @@ pub struct ModelConfig {
     pub starts: Vec<String>,
     pub ends: Vec<String>,
     pub periodic: Vec<(String, f64)>,
+    pub sporadic: Vec<(String, f64, f64, f64)>,
+    pub core_policies: Vec<(i64, String)>,
+    pub chains: Vec<(String, Vec<String>, Option<f64>)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -194,12 +204,19 @@ impl TaskInfo {
             }
         }
         if let Some(times) = node.get("time").and_then(Value::as_array) {
-            for pair in times {
-                if let Some(pair) = pair.as_array() {
+            for item in times {
+                if let Some(pair) = item.as_array() {
                     if pair.len() >= 2 {
                         if let (Some(a), Some(b)) = (pair[0].as_f64(), pair[1].as_f64()) {
                             task.times.push((a, b));
                         }
+                    }
+                } else if let Some(obj) = item.as_object() {
+                    if let (Some(a), Some(b)) = (
+                        obj.get("min").and_then(Value::as_f64),
+                        obj.get("max").and_then(Value::as_f64),
+                    ) {
+                        task.times.push((a, b));
                     }
                 }
             }
@@ -221,6 +238,8 @@ impl TaskInfo {
         if let Some(v) = value_f64(metrics, &["wcrt"]) {
             self.wcrt = v;
         }
+        self.wcrt_lb = value_f64(metrics, &["wcrt_lb"]);
+        self.bcrt = value_f64(metrics, &["bcrt"]);
         if let Some(v) = value_f64(metrics, &["deadline"]) {
             if v > 0.0 {
                 self.deadline = v;
@@ -236,10 +255,14 @@ impl TaskInfo {
         self.preemptions = value_i64(metrics, &["max_preemptions"]).unwrap_or(0);
         self.interference = value_f64(metrics, &["worst_interference"]).unwrap_or(0.0);
         self.blocking = value_f64(metrics, &["worst_blocking"]).unwrap_or(0.0);
+        self.spin_wait = value_f64(metrics, &["worst_spin_wait"]).unwrap_or(0.0);
+        self.initial_wait = value_f64(metrics, &["worst_initial_wait"]).unwrap_or(0.0);
         self.observed = value_bool(metrics, &["observed"]).unwrap_or(false);
         self.missed = value_bool(metrics, &["deadline_missed"]).unwrap_or(false);
         self.capped = value_bool(metrics, &["wcrt_capped"]).unwrap_or(false);
         self.wcrt_exact = value_bool(metrics, &["wcrt_exact"]).unwrap_or(false);
+        self.wcrt_evidence = value_str(metrics, &["wcrt_evidence"]).unwrap_or_default();
+        self.verdict = value_str(metrics, &["verdict"]).unwrap_or_default();
         if self.times.is_empty() && self.wcet > 0.0 {
             self.times.push((self.bcet, self.wcet));
         }
@@ -307,11 +330,66 @@ impl ParsedModel {
             if let Some(periodic) = config.get("periodic").and_then(Value::as_array) {
                 for item in periodic {
                     if let Some(name) = item.get("task").and_then(Value::as_str) {
-                        parsed.config.periodic.push((
+                        let period = item.get("period").and_then(Value::as_f64).unwrap_or(0.0);
+                        if item.get("sporadic").and_then(Value::as_bool) == Some(true) {
+                            parsed.config.sporadic.push((
+                                name.to_string(),
+                                period,
+                                item.get("offset").and_then(Value::as_f64).unwrap_or(0.0),
+                                item.get("jitter").and_then(Value::as_f64).unwrap_or(0.0),
+                            ));
+                        } else {
+                            parsed.config.periodic.push((name.to_string(), period));
+                        }
+                    }
+                }
+            }
+            if let Some(sporadic) = config.get("sporadic").and_then(Value::as_array) {
+                for item in sporadic {
+                    if let Some(name) = item.get("task").and_then(Value::as_str) {
+                        let mit = item
+                            .get("min_inter_arrival")
+                            .or_else(|| item.get("period"))
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0);
+                        parsed.config.sporadic.push((
                             name.to_string(),
-                            item.get("period").and_then(Value::as_f64).unwrap_or(0.0),
+                            mit,
+                            item.get("offset").and_then(Value::as_f64).unwrap_or(0.0),
+                            item.get("jitter").and_then(Value::as_f64).unwrap_or(0.0),
                         ));
                     }
+                }
+            }
+            if let Some(cp) = config.get("core_policies").and_then(Value::as_object) {
+                for (k, v) in cp {
+                    if let (Ok(core), Some(pol)) = (k.parse::<i64>(), v.as_str()) {
+                        parsed.config.core_policies.push((core, pol.to_string()));
+                    }
+                }
+                parsed.config.core_policies.sort_by_key(|(c, _)| *c);
+            }
+        }
+        if let Some(chains) = result
+            .tdg
+            .get("chains")
+            .or_else(|| config.get("chains"))
+            .and_then(Value::as_array)
+        {
+            for item in chains {
+                if let Some(id) = item.get("id").and_then(Value::as_str) {
+                    let tasks = item
+                        .get("tasks")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let deadline = item.get("deadline").and_then(Value::as_f64);
+                    parsed.config.chains.push((id.to_string(), tasks, deadline));
                 }
             }
         }
