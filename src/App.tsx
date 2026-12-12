@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -53,18 +53,19 @@ import {
   workspaceSaveProject,
   writeTextFile,
 } from "./api";
-import { BinaryAnalysisView } from "./BinaryAnalysis";
-import { BinaryConfiguration, type LoopBoundRow } from "./BinaryConfiguration";
-import { BinaryCfg } from "./BinaryCfg";
-import { BinaryCompare } from "./BinaryCompare";
-import { BinaryFunctions, BinaryOverview } from "./BinaryStages";
-import { TaskMappingWizard } from "./binary/TaskMappingWizard";
-import { DependencyGraph } from "./editors/DependencyGraph";
+import {
+  applyQuickPreset,
+  createDefaultHardwareSetup,
+  hardwareSetupFromOptions,
+  normalizeHexAddress,
+  resolveBinaryOptionsFromSetup,
+  type HardwareSetupState,
+  type QuickPresetId,
+} from "./binary/hardwareProfile";
+import type { TaskRunMetric } from "./editors/TaskInspector";
 import { ProblemsPanel } from "./editors/ProblemsPanel";
-import { ResourceMatrix } from "./editors/ResourceMatrix";
-import { SourceView } from "./editors/SourceView";
-import { TaskInspector, type TaskRunMetric } from "./editors/TaskInspector";
-import { TaskTable } from "./editors/TaskTable";
+import { useI18n } from "./i18n/context";
+import type { Messages } from "./i18n/messages";
 import {
   createEmptySystemModel,
   diffSystemModels,
@@ -73,21 +74,91 @@ import {
 } from "./model/systemModel";
 import { useModelStore } from "./model/modelStore";
 import { mergeDiagnostics, validateModelLocal } from "./model/validate";
+import type { BudgetState, SolverOptionsState } from "./PtpnSolverConfig";
 import {
   collectReplayWitnesses,
   SchedulingResults,
   schedulingMetrics,
   schedulingOutcome,
 } from "./SchedulingResults";
-import { WorkbenchBrand, WorkbenchHome, WorkbenchNavigation, workspaceSections } from "./Workbench";
-import { WorkflowGuide } from "./Guide";
-import { CodeStage } from "./CodeStage";
-import { GraphPreview, SvgPreview } from "./GraphPreview";
-import { Mermaid } from "./Mermaid";
-import { ScgReplay } from "./Replay";
-import { ReplayCompare, type CompareLane } from "./ReplayCompare";
+import {
+  WorkbenchBrand,
+  WorkbenchHome,
+  WorkbenchLanguageToggle,
+  WorkbenchNavigation,
+  workspaceSections,
+} from "./Workbench";
+import type { CompareLane } from "./ReplayCompare";
 import { stepsFor } from "./replayModel";
 import { SCHEDULING_POLICIES, SemanticsStage, policyById } from "./Semantics";
+
+const BinaryAnalysisView = lazy(() =>
+  import("./BinaryAnalysis").then((m) => ({ default: m.BinaryAnalysisView })),
+);
+const BinaryConfiguration = lazy(() =>
+  import("./BinaryConfiguration").then((m) => ({ default: m.BinaryConfiguration })),
+);
+const BinaryCfg = lazy(() =>
+  import("./BinaryCfg").then((m) => ({ default: m.BinaryCfg })),
+);
+const BinaryElfLayout = lazy(() =>
+  import("./BinaryStages").then((m) => ({ default: m.BinaryElfLayout })),
+);
+const BinaryFunctions = lazy(() =>
+  import("./BinaryStages").then((m) => ({ default: m.BinaryFunctions })),
+);
+const BinaryOverview = lazy(() =>
+  import("./BinaryStages").then((m) => ({ default: m.BinaryOverview })),
+);
+const TaskMappingWizard = lazy(() =>
+  import("./binary/TaskMappingWizard").then((m) => ({ default: m.TaskMappingWizard })),
+);
+const DependencyGraph = lazy(() =>
+  import("./editors/DependencyGraph").then((m) => ({ default: m.DependencyGraph })),
+);
+const ResourceMatrix = lazy(() =>
+  import("./editors/ResourceMatrix").then((m) => ({ default: m.ResourceMatrix })),
+);
+const SourceView = lazy(() =>
+  import("./editors/SourceView").then((m) => ({ default: m.SourceView })),
+);
+const TaskInspector = lazy(() =>
+  import("./editors/TaskInspector").then((m) => ({ default: m.TaskInspector })),
+);
+const TaskTable = lazy(() =>
+  import("./editors/TaskTable").then((m) => ({ default: m.TaskTable })),
+);
+const WorkflowGuide = lazy(() =>
+  import("./Guide").then((m) => ({ default: m.WorkflowGuide })),
+);
+const CodeStage = lazy(() =>
+  import("./CodeStage").then((m) => ({ default: m.CodeStage })),
+);
+const GraphPreview = lazy(() =>
+  import("./GraphPreview").then((m) => ({ default: m.GraphPreview })),
+);
+const InlineGraphStage = lazy(() =>
+  import("./GraphPreview").then((m) => ({ default: m.InlineGraphStage })),
+);
+const SvgPreview = lazy(() =>
+  import("./GraphPreview").then((m) => ({ default: m.SvgPreview })),
+);
+const Mermaid = lazy(() =>
+  import("./Mermaid").then((m) => ({ default: m.Mermaid })),
+);
+const PtpnSolverConfig = lazy(() =>
+  import("./PtpnSolverConfig").then((m) => ({ default: m.PtpnSolverConfig })),
+);
+const VisualTimeline = lazy(() =>
+  import("./VisualTimeline").then((m) => ({ default: m.VisualTimeline })),
+);
+const ScgReplay = lazy(() =>
+  import("./Replay").then((m) => ({ default: m.ScgReplay })),
+);
+const ReplayCompare = lazy(() =>
+  import("./ReplayCompare").then((m) => ({ default: m.ReplayCompare })),
+);
+
 import type {
   AllocationReport,
   AnalysisOptions,
@@ -109,108 +180,16 @@ import type {
   WorkspaceProject,
 } from "./types";
 
-const STAGES: Record<Stage, { label: string; title: string; subtitle: string; previewable?: boolean }> = {
-  tasks: {
-    label: "Tasks",
-    title: "Task & timing table",
-    subtitle: "Configure cores, priorities, periods, deadlines, locks, and execution segments.",
-  },
-  dependencies: {
-    label: "Dependencies",
-    title: "Task dependency graph",
-    subtitle: "Connect sequential, AND fork/join, and choice dependencies across tasks.",
-  },
-  resources: {
-    label: "Resources",
-    title: "Cores, locks & system settings",
-    subtitle: "Manage CPU cores, utilization lanes, allocation search, and lock ceilings.",
-  },
-  source: {
-    label: "Source I/O",
-    title: "RTSL / TDG JSON / DOT source",
-    subtitle: "Inspect, edit, or export textual representations of the task model.",
-  },
-  dag: {
-    label: "Analyzer DAG",
-    title: "Lowered task summary",
-    subtitle: "Review the lowered task graph text and Mermaid flowchart produced by the last verification run.",
-    previewable: true,
-  },
-  configuration: {
-    label: "Configuration",
-    title: "Run configuration",
-    subtitle: "Configure exploration budgets, hardware profiles, and WCET options.",
-  },
-  results: {
-    label: "Summary",
-    title: "Verification results",
-    subtitle: "Review deadlocks, deadlines, and worst-case response times.",
-  },
-  ptpn: {
-    label: "Petri net",
-    title: "Priority timed Petri net",
-    subtitle: "Inspect places, transitions, and arcs.",
-    previewable: true,
-  },
-  semantics: {
-    label: "Semantics",
-    title: "Scheduling semantics",
-    subtitle: "Inspect the policy rules and compare scheduling policies.",
-  },
-  state: {
-    label: "State space",
-    title: "State-class graph",
-    subtitle: "Inspect the explored states and transitions.",
-    previewable: true,
-  },
-  replay: {
-    label: "Replay",
-    title: "State-class replay",
-    subtitle: "Step through the recorded transition path.",
-  },
-  timeline: {
-    label: "Timing windows",
-    title: "Response-time envelopes",
-    subtitle: "Review the range of completion times by task.",
-  },
-  report: {
-    label: "Report",
-    title: "Analysis report",
-    subtitle: "Read the analyzer output and assumptions.",
-  },
-  elf: {
-    label: "Sections",
-    title: "ELF layout",
-    subtitle: "Inspect ELF segments, sections, and the loader view.",
-    previewable: true,
-  },
-  overview: {
-    label: "Overview",
-    title: "Firmware overview",
-    subtitle: "Inspect the image and the recovered program structure.",
-  },
-  functions: {
-    label: "Functions",
-    title: "Function index",
-    subtitle: "Find a function by name or address and open its control flow.",
-  },
-  cfg: {
-    label: "Control flow",
-    title: "Control-flow evidence",
-    subtitle: "Inspect basic blocks, instructions, and loop bounds.",
-    previewable: true,
-  },
-  analysis: {
-    label: "Timing",
-    title: "Firmware timing results",
-    subtitle: "Review static timing estimates and their hardware assumptions.",
-  },
-  mapping: {
-    label: "Task Bridge",
-    title: "ELF to PTPN task mapping",
-    subtitle: "Promote recovered execution roots and cycle bounds into an editable PTPN task model.",
-  },
-};
+function stageMeta(
+  stage: Stage,
+  isBinary: boolean,
+  m: Messages,
+): { label: string; title: string; subtitle: string } {
+  if (stage === "configuration") {
+    return isBinary ? m.stages.configurationElf : m.stages.configurationPtpn;
+  }
+  return m.stages[stage];
+}
 
 type Tone = "muted" | "accent" | "good" | "warn" | "bad" | "violet";
 
@@ -236,27 +215,6 @@ interface ImagePreviewState {
   footer: string;
 }
 
-interface Budget {
-  maxStates: number;
-  timeoutSecs: number;
-  maxMemoryMb: number;
-}
-
-interface SolverOptionsState {
-  reduction: string;
-  canonicalization: string;
-  extrapolation: boolean;
-  horizon: string;
-  stopOnMiss: boolean;
-  certifyPeriodic: boolean;
-  checkMaxSuspension: boolean;
-  maxSuspensionThreshold: string;
-  maxSuspensionTask: string;
-  recoveryCost: string;
-  focusedMode: "none" | "priority-wcrt" | "response-dominance";
-  focusedTask: string;
-}
-
 const DEFAULT_SOLVER_OPTIONS: SolverOptionsState = {
   reduction: "none",
   canonicalization: "equality",
@@ -273,7 +231,7 @@ const DEFAULT_SOLVER_OPTIONS: SolverOptionsState = {
 };
 
 interface SchedulingConfiguration {
-  budget: Budget;
+  budget: BudgetState;
   policy: string;
   tie: string;
   solverOptions: SolverOptionsState;
@@ -291,7 +249,7 @@ interface RunSnapshot {
   exact?: boolean;
   truncated?: boolean;
   states: number;
-  budgets: Budget;
+  budgets: BudgetState;
   elapsedMs: number;
   wcrt: Record<string, number>;
   modelSnapshot: SystemModel | null;
@@ -299,7 +257,7 @@ interface RunSnapshot {
 
 function snapshotFrom(
   payload: AnalysisPayload,
-  budgets: Budget,
+  budgets: BudgetState,
   id: number,
   modelSnapshot: SystemModel | null,
 ): RunSnapshot {
@@ -345,7 +303,7 @@ function deadlockTraceText(trace: TraceStep[]): string {
 
 function buildMarkdownReport(
   payload: AnalysisPayload,
-  budgets: Budget,
+  budgets: BudgetState,
   policy: string,
   tie: string,
   sweep: SweepEntry[] = [],
@@ -398,7 +356,14 @@ function buildMarkdownReport(
     );
   }
   if (payload.deadlock_trace && payload.deadlock_trace.length > 0) {
-    lines.push("## Deadlock counterexample", "", "```text", deadlockTraceText(payload.deadlock_trace), "```", "");
+    lines.push(
+      "## Deadlock counterexample",
+      "",
+      "```text",
+      deadlockTraceText(payload.deadlock_trace),
+      "```",
+      "",
+    );
   }
   lines.push(
     "## DAG",
@@ -420,7 +385,15 @@ function buildMarkdownReport(
   return lines.join("\n");
 }
 
-function RunCompare({ a, b, onClose }: { a: RunSnapshot; b: RunSnapshot; onClose: () => void }) {
+function RunCompare({
+  a,
+  b,
+  onClose,
+}: {
+  a: RunSnapshot;
+  b: RunSnapshot;
+  onClose: () => void;
+}) {
   const modelDiffs = diffSystemModels(a.modelSnapshot, b.modelSnapshot);
   const rows: Array<{ label: string; before: string; after: string; regressed: boolean }> = [
     {
@@ -474,21 +447,24 @@ function RunCompare({ a, b, onClose }: { a: RunSnapshot; b: RunSnapshot; onClose
           <div>
             <div className="preview-eyebrow">RUN COMPARISON &amp; MODEL DIFF</div>
             <div className="preview-title">
-              {b.file} | #{a.id} to #{b.id}
+              {b.file} | #{a.id} -&gt; #{b.id}
             </div>
           </div>
-          <div className="preview-footer-label">red = regression</div>
-          <button className="btn ghost" onClick={onClose}>
-            CLOSE
+          <button type="button" className="wb-button" onClick={onClose}>
+            Close
           </button>
         </div>
         <div className="preview-canvas" style={{ display: "block", overflow: "auto", padding: 18 }}>
           {modelDiffs.length > 0 && (
             <div style={{ marginBottom: 14, padding: 10, border: "1px solid #243649", borderRadius: 7 }}>
-              <div className="sem-eyebrow" style={{ marginBottom: 6 }}>MODEL CHANGES BETWEEN RUNS</div>
+              <div className="sem-eyebrow" style={{ marginBottom: 6 }}>
+                MODEL CHANGES BETWEEN RUNS
+              </div>
               <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "#9fd6ff" }}>
                 {modelDiffs.map((diff, idx) => (
-                  <li key={idx} className="mono">{diff}</li>
+                  <li key={idx} className="mono">
+                    {diff}
+                  </li>
                 ))}
               </ul>
             </div>
@@ -585,25 +561,12 @@ function isRawPtpnPath(path: string | null | undefined): boolean {
   return Boolean(path && /\.ptpn$/i.test(path));
 }
 
-function sameBinaryOptions(left: BinaryOptions, right: BinaryOptions): boolean {
-  return (
-    (left.cpu ?? "") === (right.cpu ?? "") &&
-    (left.freq ?? "") === (right.freq ?? "") &&
-    (left.board_profile ?? "") === (right.board_profile ?? "") &&
-    (left.path_analysis ?? "") === (right.path_analysis ?? "") &&
-    Boolean(left.require_safe) === Boolean(right.require_safe) &&
-    (left.flowfacts ?? []).join("|") === (right.flowfacts ?? []).join("|")
-  );
-}
-
-const ELF_PREVIEW_CHAR_LIMIT = 400_000;
-const ELF_TEXT_CHAR_LIMIT = 1_500_000;
-
 function timestamp(): string {
   return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 export default function App() {
+  const { m, s } = useI18n();
   const {
     model,
     dirty: modelDirty,
@@ -630,9 +593,13 @@ export default function App() {
   const [showOutput, setShowOutput] = useState(false);
   const [homeComparison, setHomeComparison] = useState<Detail | null>(null);
   const [specRunConfig, setSpecRunConfig] = useState<SchedulingConfiguration | null>(null);
+
+  const [hardwareSetup, setHardwareSetup] = useState<HardwareSetupState>(
+    createDefaultHardwareSetup,
+  );
+  const [appliedHardwareJson, setAppliedHardwareJson] = useState<string>("");
   const [binaryRunOptions, setBinaryRunOptions] = useState<BinaryOptions | null>(null);
   const [binaryUsesStoredRun, setBinaryUsesStoredRun] = useState(false);
-  const [loopBounds, setLoopBounds] = useState<LoopBoundRow[]>([]);
 
   const runningRef = useRef(false);
   const cfgRequest = useRef(0);
@@ -645,15 +612,10 @@ export default function App() {
   });
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [imagePreview, setImagePreview] = useState<ImagePreviewState | null>(null);
-  const [mermaidPreview, setMermaidPreview] = useState<{
-    chart: string;
-    title: string;
-    footer: string;
-  } | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [cli, setCli] = useState<EngineHealth | null>(null);
   const [elf2tdg, setElf2tdg] = useState<EngineHealth | null>(null);
-  const [budget, setBudget] = useState<Budget>({
+  const [budget, setBudget] = useState<BudgetState>({
     maxStates: 20000,
     timeoutSecs: 120,
     maxMemoryMb: 2048,
@@ -666,14 +628,14 @@ export default function App() {
   const [allocateBusy, setAllocateBusy] = useState(false);
   const [policyOverride, setPolicyOverride] = useState<string>("");
   const [tie, setTie] = useState("fifo");
-  const [solverOptions, setSolverOptions] = useState<SolverOptionsState>(DEFAULT_SOLVER_OPTIONS);
+  const [solverOptions, setSolverOptions] =
+    useState<SolverOptionsState>(DEFAULT_SOLVER_OPTIONS);
   const [selectedWitnessId, setSelectedWitnessId] = useState<string | null>(null);
   const [describeText, setDescribeText] = useState("");
   const [describeBusy, setDescribeBusy] = useState(false);
   const [sweep, setSweep] = useState<SweepEntry[]>([]);
   const [sweepBusy, setSweepBusy] = useState(false);
   const [sweepProgress, setSweepProgress] = useState({ done: 0, total: 0 });
-  const [binaryOptions, setBinaryOptions] = useState<BinaryOptions>({});
   const [profiles, setProfiles] = useState<BinaryProfile[]>([]);
   const [cfgSelector, setCfgSelector] = useState<string | null>(null);
   const [functionCfg, setFunctionCfg] = useState<BinaryFunctionCfg | null>(null);
@@ -742,19 +704,21 @@ export default function App() {
   }, [isBinary, model, modelVersion, effectivePolicy, tie]);
 
   useEffect(() => {
+    if (!isTauri()) return;
     void workspaceRecent(12)
       .then(setWorkspaceProjects)
       .catch(() => undefined);
   }, [hub, workflow]);
 
   useEffect(() => {
-    if (workflow !== "binary") return;
+    if (workflow !== "binary" || !isTauri()) return;
     void binaryProfiles()
       .then((items) => setProfiles(items))
       .catch(() => setProfiles([]));
   }, [workflow]);
 
   useEffect(() => {
+    if (!isTauri()) return;
     engineHealth()
       .then((list) => {
         setCli(list.find((engine) => engine.name === "ptpn") ?? null);
@@ -767,6 +731,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!isTauri()) return;
     const pending = listen<{ line: string; elapsed_ms: number }>("analysis-log", (event) => {
       setLiveLog((previous) => [...previous.slice(-199), event.payload.line]);
       setLiveElapsed(event.payload.elapsed_ms);
@@ -787,6 +752,7 @@ export default function App() {
   }, [busy]);
 
   useEffect(() => {
+    if (!isTauri()) return;
     invoke<string[]>("startup_paths")
       .then((paths) => {
         const path = paths[0];
@@ -802,7 +768,6 @@ export default function App() {
       if (event.key === "Escape") {
         setPreview(null);
         setImagePreview(null);
-        setMermaidPreview(null);
         setShowOutput(false);
         setGuideOpen(false);
         setHomeComparison(null);
@@ -810,14 +775,18 @@ export default function App() {
       }
       const target = event.target as HTMLElement | null;
       const inEditable = Boolean(
-        target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable),
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable),
       );
       if (!inEditable && !isBinary && (event.ctrlKey || event.metaKey)) {
         if (event.key.toLowerCase() === "z" && !event.shiftKey && canUndo) {
           event.preventDefault();
           dispatchModel({ type: "undo" });
         } else if (
-          (event.key.toLowerCase() === "y" || (event.key.toLowerCase() === "z" && event.shiftKey)) &&
+          (event.key.toLowerCase() === "y" ||
+            (event.key.toLowerCase() === "z" && event.shiftKey)) &&
           canRedo
         ) {
           event.preventDefault();
@@ -847,9 +816,14 @@ export default function App() {
   }, []);
 
   const setWindowTitle = (name: string) => {
-    getCurrentWindow()
-      .setTitle(`RT-PN  |  ${name}`)
-      .catch(() => undefined);
+    if (!isTauri()) return;
+    try {
+      getCurrentWindow()
+        .setTitle(`RT-PN  |  ${name}`)
+        .catch(() => undefined);
+    } catch {
+      // Ignore outside native Tauri webview.
+    }
   };
 
   const appendHistory = useCallback((verdict: string, detailText: string) => {
@@ -872,14 +846,16 @@ export default function App() {
       cfgRequest.current += 1;
       setPreview(null);
       setImagePreview(null);
-      setMermaidPreview(null);
       setHub(false);
       setWorkflow("spec");
       setActiveStage("results");
       setBusy(true);
       setError(null);
       setStatus({ text: "Verifying model", tone: "warn" });
-      setDetail({ title: "Verification in progress", body: activeModel?.name ?? currentPath ?? "" });
+      setDetail({
+        title: "Verification in progress",
+        body: activeModel?.name ?? currentPath ?? "",
+      });
       setLiveLog([]);
       setLiveElapsed(0);
       runStartedRef.current = Date.now();
@@ -910,7 +886,9 @@ export default function App() {
             ? solverOptions.maxSuspensionTask.trim()
             : undefined,
         recovery_cost:
-          solverOptions.recoveryCost.trim() !== "" && Number.isFinite(recoveryNum) && recoveryNum >= 0
+          solverOptions.recoveryCost.trim() !== "" &&
+          Number.isFinite(recoveryNum) &&
+          recoveryNum >= 0
             ? Math.round(recoveryNum)
             : undefined,
         priority_wcrt_task:
@@ -918,7 +896,8 @@ export default function App() {
             ? solverOptions.focusedTask.trim()
             : undefined,
         response_dominance_task:
-          solverOptions.focusedMode === "response-dominance" && solverOptions.focusedTask.trim()
+          solverOptions.focusedMode === "response-dominance" &&
+          solverOptions.focusedTask.trim()
             ? solverOptions.focusedTask.trim()
             : undefined,
       };
@@ -990,7 +969,16 @@ export default function App() {
         setBusy(false);
       }
     },
-    [appendHistory, budget, currentPath, effectivePolicy, model, modelVersion, solverOptions, tie],
+    [
+      appendHistory,
+      budget,
+      currentPath,
+      effectivePolicy,
+      model,
+      modelVersion,
+      solverOptions,
+      tie,
+    ],
   );
 
   const loadSpecFromPath = useCallback(
@@ -1277,25 +1265,24 @@ export default function App() {
     tie,
   ]);
 
-  const runBinary = useCallback(
+  const executeBinaryRun = useCallback(
     async (
       path: string,
       newProject: boolean,
-      overrideOptions?: BinaryOptions,
-      reviewResults = !newProject,
+      resolvedOptions: BinaryOptions,
+      setupSnapshot: HardwareSetupState,
+      targetStage: Stage,
     ) => {
       if (runningRef.current) return;
       runningRef.current = true;
-      const activeOptions = overrideOptions ?? binaryOptions;
       cfgRequest.current += 1;
       setCfgLoading(false);
       setPreview(null);
       setImagePreview(null);
-      setMermaidPreview(null);
       setHub(false);
       setWorkflow("binary");
       setCurrentPath(path);
-      setActiveStage(reviewResults ? "analysis" : "overview");
+      setActiveStage(targetStage);
       setBusy(true);
       setError(null);
       setLiveLog([]);
@@ -1307,11 +1294,10 @@ export default function App() {
       if (newProject) {
         setBinary(null);
         setBinaryRunOptions(null);
-        setBinaryOptions(activeOptions);
         setShowOutput(false);
       }
       try {
-        const payload = await analyzeElf(path, activeOptions);
+        const payload = await analyzeElf(path, resolvedOptions);
         cfgRequest.current += 1;
         setFunctionCfg(null);
         setCfgSelector(null);
@@ -1319,7 +1305,8 @@ export default function App() {
         setCfgError(null);
         setWcetPath(null);
         setBinary(payload);
-        setBinaryRunOptions(activeOptions);
+        setBinaryRunOptions(resolvedOptions);
+        setAppliedHardwareJson(JSON.stringify(setupSnapshot));
         setBinaryUsesStoredRun(false);
         setStatus({ text: "Firmware ready", tone: "good" });
         setDetail({
@@ -1327,7 +1314,7 @@ export default function App() {
           body: `${payload.functions} functions, ${payload.blocks} basic blocks\n${payload.artifacts_dir}`,
         });
         appendHistory("Firmware ready", `${payload.functions} functions, ${payload.calls} calls`);
-        void workspaceSaveProject(fileName(path), path, activeOptions, payload)
+        void workspaceSaveProject(fileName(path), path, resolvedOptions, payload)
           .then(() => workspaceRecent(12))
           .then(setWorkspaceProjects)
           .catch((err) => setError(`Could not save run history: ${String(err)}`));
@@ -1341,7 +1328,28 @@ export default function App() {
         setBusy(false);
       }
     },
-    [appendHistory, binaryOptions],
+    [appendHistory],
+  );
+
+  const runBinaryWithSetup = useCallback(
+    async (path: string, nextSetup?: HardwareSetupState, targetStage: Stage = "analysis") => {
+      const activeSetup = nextSetup ?? hardwareSetup;
+      if (nextSetup) setHardwareSetup(nextSetup);
+      try {
+        const resolved = await resolveBinaryOptionsFromSetup(activeSetup, profiles);
+        const hasTiming = Boolean(resolved.cpu || resolved.board_profile);
+        await executeBinaryRun(
+          path,
+          false,
+          resolved,
+          activeSetup,
+          hasTiming ? targetStage : "overview",
+        );
+      } catch (reason) {
+        setError(String(reason));
+      }
+    },
+    [executeBinaryRun, hardwareSetup, profiles],
   );
 
   const loadFunctionCfg = useCallback(
@@ -1445,13 +1453,17 @@ export default function App() {
           ? Number(solverOptions.maxSuspensionThreshold)
           : undefined,
         max_suspension_task: solverOptions.maxSuspensionTask || undefined,
-        recovery_cost: solverOptions.recoveryCost ? Number(solverOptions.recoveryCost) : undefined,
+        recovery_cost: solverOptions.recoveryCost
+          ? Number(solverOptions.recoveryCost)
+          : undefined,
         priority_wcrt_task:
           solverOptions.focusedMode === "priority-wcrt" ? solverOptions.focusedTask : undefined,
         response_dominance_task:
-          solverOptions.focusedMode === "response-dominance" ? solverOptions.focusedTask : undefined,
+          solverOptions.focusedMode === "response-dominance"
+            ? solverOptions.focusedTask
+            : undefined,
       },
-      binaryOptions: binaryRunOptions ?? binaryOptions,
+      binaryOptions: binaryRunOptions ?? {},
       savedAt: new Date().toISOString(),
     };
     try {
@@ -1469,7 +1481,6 @@ export default function App() {
     }
   }, [
     activeStage,
-    binaryOptions,
     binaryRunOptions,
     budget,
     currentPath,
@@ -1520,7 +1531,16 @@ export default function App() {
       }
 
       if (project.workflow === "binary" && project.modelPath) {
-        await runBinary(project.modelPath, true, project.binaryOptions ?? {});
+        const opts = project.binaryOptions ?? {};
+        const restoredSetup = hardwareSetupFromOptions(opts, profiles);
+        setHardwareSetup(restoredSetup);
+        await executeBinaryRun(
+          project.modelPath,
+          true,
+          opts,
+          restoredSetup,
+          opts.cpu || opts.board_profile ? "analysis" : "configuration",
+        );
       } else if (project.model) {
         setHub(false);
         setWorkflow("spec");
@@ -1534,7 +1554,7 @@ export default function App() {
     } catch (reason) {
       setError(String(reason));
     }
-  }, [loadModel, loadSpecFromPath, runBinary]);
+  }, [executeBinaryRun, loadModel, loadSpecFromPath, profiles]);
 
   const openSpecDialog = useCallback(async () => {
     try {
@@ -1559,39 +1579,53 @@ export default function App() {
     }
   }, [loadModel, loadSpecFromPath]);
 
+  const openFreshElf = useCallback(
+    async (path: string) => {
+      const freshSetup = createDefaultHardwareSetup();
+      setHardwareSetup(freshSetup);
+      await executeBinaryRun(path, true, {}, freshSetup, "configuration");
+    },
+    [executeBinaryRun],
+  );
+
   const openBinaryDialog = useCallback(async () => {
     try {
       const path = await pickElf();
-      if (path) await runBinary(path, true, {});
+      if (path) await openFreshElf(path);
     } catch (err) {
       setError(String(err));
     }
-  }, [runBinary]);
+  }, [openFreshElf]);
 
-  const openWorkspaceRun = useCallback(async (id: string, runId: string) => {
-    try {
-      const restored = await workspaceOpenRun(id, runId);
-      setWorkflow("binary");
-      setHub(false);
-      setBinary(restored.payload);
-      setCurrentPath(restored.project.elf_path ?? null);
-      const options = restored.project.options ?? {};
-      setBinaryOptions(options);
-      setBinaryRunOptions(options);
-      setBinaryUsesStoredRun(true);
-      cfgRequest.current += 1;
-      setCfgLoading(false);
-      setActiveStage("analysis");
-      setFunctionCfg(null);
-      setCfgSelector(null);
-      setCfgError(null);
-      setWcetPath(null);
-      setStatus({ text: "HISTORICAL RUN RESTORED", tone: "violet" });
-      setWindowTitle(fileName(restored.project.elf_path ?? "project"));
-    } catch (reason) {
-      setError(String(reason));
-    }
-  }, []);
+  const openWorkspaceRun = useCallback(
+    async (id: string, runId: string) => {
+      try {
+        const restored = await workspaceOpenRun(id, runId);
+        setWorkflow("binary");
+        setHub(false);
+        setBinary(restored.payload);
+        setCurrentPath(restored.project.elf_path ?? null);
+        const options = restored.project.options ?? {};
+        const restoredSetup = hardwareSetupFromOptions(options, profiles);
+        setHardwareSetup(restoredSetup);
+        setAppliedHardwareJson(JSON.stringify(restoredSetup));
+        setBinaryRunOptions(options);
+        setBinaryUsesStoredRun(true);
+        cfgRequest.current += 1;
+        setCfgLoading(false);
+        setActiveStage(options.cpu || options.board_profile ? "analysis" : "configuration");
+        setFunctionCfg(null);
+        setCfgSelector(null);
+        setCfgError(null);
+        setWcetPath(null);
+        setStatus({ text: "Historical run restored", tone: "violet" });
+        setWindowTitle(fileName(restored.project.elf_path ?? "project"));
+      } catch (reason) {
+        setError(String(reason));
+      }
+    },
+    [profiles],
+  );
 
   const compareProjectRuns = useCallback(async (project: WorkspaceProject) => {
     const runs = project.last_runs ?? [];
@@ -1632,48 +1666,56 @@ export default function App() {
             (delta === null ? "" : ` (${delta > 0 ? "+" : ""}${delta.toFixed(1)} cy)`),
         );
       }
-      setHomeComparison({ title: "Stored run comparison", body: lines.join("\n") });
+      setHomeComparison({ title: m.home.compareLastTwo, body: lines.join("\n") });
     } catch (reason) {
       setError(String(reason));
     }
-  }, []);
+  }, [m.home.compareLastTwo]);
 
-  const openWorkspaceProject = useCallback(async (id: string) => {
-    try {
-      const restored = await workspaceOpenProject(id);
-      setWorkflow("binary");
-      setHub(false);
-      setBinary(restored.payload);
-      setCurrentPath(restored.project.elf_path ?? null);
-      const options = restored.project.options ?? {};
-      setBinaryOptions(options);
-      setBinaryRunOptions(options);
-      setBinaryUsesStoredRun(true);
-      cfgRequest.current += 1;
-      setCfgLoading(false);
-      setActiveStage("analysis");
-      setFunctionCfg(null);
-      setCfgSelector(null);
-      setCfgError(null);
-      setWcetPath(null);
-      setStatus({ text: "PROJECT RESTORED", tone: "violet" });
-      setWindowTitle(fileName(restored.project.elf_path ?? "project"));
-    } catch (reason) {
-      setError(String(reason));
-    }
-  }, []);
+  const openWorkspaceProject = useCallback(
+    async (id: string) => {
+      try {
+        const restored = await workspaceOpenProject(id);
+        setWorkflow("binary");
+        setHub(false);
+        setBinary(restored.payload);
+        setCurrentPath(restored.project.elf_path ?? null);
+        const options = restored.project.options ?? {};
+        const restoredSetup = hardwareSetupFromOptions(options, profiles);
+        setHardwareSetup(restoredSetup);
+        setAppliedHardwareJson(JSON.stringify(restoredSetup));
+        setBinaryRunOptions(options);
+        setBinaryUsesStoredRun(true);
+        cfgRequest.current += 1;
+        setCfgLoading(false);
+        setActiveStage(options.cpu || options.board_profile ? "analysis" : "configuration");
+        setFunctionCfg(null);
+        setCfgSelector(null);
+        setCfgError(null);
+        setWcetPath(null);
+        setStatus({ text: "Project restored", tone: "violet" });
+        setWindowTitle(fileName(restored.project.elf_path ?? "project"));
+      } catch (reason) {
+        setError(String(reason));
+      }
+    },
+    [profiles],
+  );
 
   const openPath = useCallback(
     (path: string) => {
       if (busy) return;
       if (isBinaryPath(path)) {
-        const newProject = path !== binary?.elf_path;
-        void runBinary(path, newProject, newProject ? {} : undefined);
+        if (path !== binary?.elf_path) {
+          void openFreshElf(path);
+        } else {
+          void runBinaryWithSetup(path);
+        }
       } else {
         void loadSpecFromPath(path, false);
       }
     },
-    [binary?.elf_path, busy, loadSpecFromPath, runBinary],
+    [binary?.elf_path, busy, loadSpecFromPath, openFreshElf, runBinaryWithSetup],
   );
   openPathRef.current = openPath;
 
@@ -1682,7 +1724,7 @@ export default function App() {
       const base = await exampleBase();
       const sample = await join(base, "ptpn", "introduction", "demo-filled.rtsl");
       await loadSpecFromPath(sample, true);
-      setActiveStage("tasks");
+      setActiveStage("results");
     } catch (reason) {
       setError(String(reason));
     }
@@ -1696,22 +1738,25 @@ export default function App() {
         cpu: "cortex-m7",
         board_profile: profile,
       };
-      await runBinary(
-        await join(
-          base,
-          "elf2tdg",
-          "rust-concurrency",
-          "artifacts",
-          "rust-concurrency-analysis.elf",
-        ),
-        true,
-        options,
-        true,
+      const elfPath = await join(
+        base,
+        "elf2tdg",
+        "rust-concurrency",
+        "artifacts",
+        "rust-concurrency-analysis.elf",
       );
+      const exSetup: HardwareSetupState = {
+        ...createDefaultHardwareSetup(),
+        mode: "external",
+        cpu: "cortex-m7",
+        externalProfilePath: profile,
+      };
+      setHardwareSetup(exSetup);
+      await executeBinaryRun(elfPath, true, options, exSetup, "analysis");
     } catch (reason) {
       setError(String(reason));
     }
-  }, [runBinary]);
+  }, [executeBinaryRun]);
 
   const section = workspaceSections(isBinary).find(({ stages }) =>
     (stages as readonly Stage[]).includes(activeStage),
@@ -1736,8 +1781,13 @@ export default function App() {
   const modelChangedSinceRun = Boolean(
     !isBinary && specRunConfig !== null && specRunConfig.modelVersion !== modelVersion,
   );
+  const hardwareDirty = Boolean(
+    isBinary &&
+      appliedHardwareJson !== "" &&
+      JSON.stringify(hardwareSetup) !== appliedHardwareJson,
+  );
   const optionsDirty = isBinary
-    ? binaryRunOptions !== null && !sameBinaryOptions(binaryRunOptions, binaryOptions)
+    ? hardwareDirty
     : specRunConfig !== null &&
       (specRunConfig.budget.maxStates !== budget.maxStates ||
         specRunConfig.budget.timeoutSecs !== budget.timeoutSecs ||
@@ -1753,87 +1803,40 @@ export default function App() {
     try {
       const text = activeStage === "semantics" ? describeText || doc : doc;
       await navigator.clipboard.writeText(text);
-      setStatus({ text: "Copied to clipboard", tone: "accent" });
+      setStatus({ text: m.common.copied, tone: "accent" });
     } catch {
       setError("Clipboard unavailable");
     }
   };
 
-  const openPreview = () => {
-    if (isBinary) {
-      if (!binary) return;
-      if (activeStage === "elf") {
-        const layout = binary.elf_mermaid ?? "";
-        if (!layout) {
-          setDetail({ title: "ELF PREVIEW", body: "No Mermaid layout was produced." });
-          return;
-        }
-        if (layout.length > ELF_PREVIEW_CHAR_LIMIT) {
-          setShowOutput(true);
-          setStatus({ text: "Preview too large", tone: "warn" });
-          return;
-        }
-        setMermaidPreview({
-          chart: layout,
-          title: `${fileName(binary.elf_path)} | ELF LAYOUT`,
-          footer: `Mermaid source ${(layout.length / 1024).toFixed(1)} KB | rendered locally`,
-        });
-        return;
-      }
-      if (activeStage !== "cfg") return;
-      if (binary.cfg_svg) {
-        setImagePreview({
-          svg: binary.cfg_svg,
-          title: "CFG PREVIEW",
-          footer: "Graphviz rendering from elf2tdg DOT export",
-        });
-        return;
-      }
-      if (binary.cfg_graph) {
-        setPreview({
-          graph: binary.cfg_graph,
-          title: "CFG PREVIEW",
-          footer: "Interactive function-level graph",
-        });
-      }
-      return;
-    }
-    if (activeStage === "dag") {
-      const mmd = analysis?.result.tdg_mermaid ?? "";
-      if (!mmd) return;
-      setMermaidPreview({
-        chart: mmd,
-        title: `${displayName || "TDG"} | MERMAID FLOWCHART`,
-        footer: "Deterministic TDG Mermaid export from ptpn analyze --export-tdg",
+  const openProgramGraphModal = () => {
+    if (!binary) return;
+    if (binary.cfg_svg) {
+      setImagePreview({
+        svg: binary.cfg_svg,
+        title: m.elf.cfgProgramGraphBtn,
+        footer: "Graphviz DOT SVG",
       });
       return;
     }
-    const graph =
-      activeStage === "ptpn"
-        ? analysis?.ptpn_graph
-        : activeStage === "state"
-          ? analysis?.state_graph
-          : null;
-    if (!graph) return;
-    setPreview({
-      graph,
-      title: `${STAGES[activeStage].title} PREVIEW`,
-      footer:
-        activeStage === "ptpn"
-          ? "PTPN structure from analyzer export"
-          : "State-class graph from analyzer export",
-    });
+    if (binary.cfg_graph) {
+      setPreview({
+        graph: binary.cfg_graph,
+        title: m.elf.cfgProgramGraphBtn,
+        footer: "Interactive call graph",
+      });
+    }
   };
 
   const displayName = isBinary
     ? fileName(binary?.elf_path ?? currentPath)
     : model?.name || fileName(currentPath);
-  const stage = STAGES[activeStage];
+  const stage = stageMeta(activeStage, isBinary, m);
   const lastRun = isBinary
     ? binaryRunOptions === null
       ? ""
       : [
-          binaryRunOptions.cpu || "Auto-detected CPU",
+          binaryRunOptions.cpu || "Auto CPU",
           binaryRunOptions.freq,
           binaryRunOptions.path_analysis,
           binaryRunOptions.board_profile ? fileName(binaryRunOptions.board_profile) : "",
@@ -1844,17 +1847,16 @@ export default function App() {
       ? ""
       : [
           resultPolicy.label,
-          `${specRunConfig.tie} tie rule`,
-          `${specRunConfig.budget.maxStates.toLocaleString("en-US")} state limit`,
+          `tie=${specRunConfig.tie}`,
+          `${specRunConfig.budget.maxStates.toLocaleString("en-US")} states`,
         ].join(" / ");
 
-  const selectedProfile = profiles.find((profile) => profile.path === binaryOptions.board_profile);
-  const profileConflict =
-    isBinary &&
-    Boolean(selectedProfile?.cpu && binaryOptions.cpu && selectedProfile.cpu !== binaryOptions.cpu);
   const canRun = isBinary
-    ? Boolean(currentPath) && !operationBusy && !profileConflict
-    : Boolean(model || currentPath) && !operationBusy && blockingErrorCount === 0;
+    ? Boolean(currentPath) && !operationBusy
+    : Boolean(model || currentPath) &&
+      !operationBusy &&
+      blockingErrorCount === 0 &&
+      !hasCoreAny;
 
   const selectedTask = useMemo(
     () => model?.tasks.find((t) => t.id === selectedTaskId) ?? null,
@@ -1865,7 +1867,25 @@ export default function App() {
     [model, selectedEdgeId],
   );
   const showTaskInspector =
-    !isBinary && Boolean(model) && (activeStage === "tasks" || activeStage === "dependencies");
+    !isBinary &&
+    Boolean(model) &&
+    (activeStage === "tasks" || activeStage === "dependencies");
+
+  const activeElfCpuLabel = useMemo(() => {
+    const modelObj = binary?.analysis?.model;
+    if (modelObj && typeof modelObj.id === "string" && modelObj.id) {
+      return modelObj.id;
+    }
+    return "";
+  }, [binary]);
+
+  const elfWcetRootsCount = useMemo(() => {
+    const wcetObj = binary?.analysis?.wcet;
+    if (wcetObj && Array.isArray(wcetObj.roots)) {
+      return wcetObj.roots.length;
+    }
+    return 0;
+  }, [binary]);
 
   const handleDiagnosticClick = (diag: ModelDiagnostic) => {
     if (diag.field === "edges") {
@@ -1879,6 +1899,23 @@ export default function App() {
     }
   };
 
+  const triggerQuickPreset = useCallback(
+    (presetId: QuickPresetId) => {
+      if (!currentPath) return;
+      const next = applyQuickPreset(hardwareSetup, presetId);
+      void runBinaryWithSetup(currentPath, next, "analysis");
+    },
+    [currentPath, hardwareSetup, runBinaryWithSetup],
+  );
+
+  const handlePolicyChange = (nextPol: string) => {
+    if (model && nextPol === model.policy) {
+      setPolicyOverride("");
+    } else {
+      setPolicyOverride(nextPol);
+    }
+  };
+
   if (workflow === "none" || hub) {
     return (
       <div className="workbench-home">
@@ -1886,18 +1923,28 @@ export default function App() {
           <WorkbenchBrand />
           <div className="wb-actions">
             {workflow !== "none" && (
-              <button className="wb-button wb-quiet" onClick={() => setHub(false)}>
-                Resume workspace <ArrowRight size={15} />
+              <button
+                type="button"
+                className="wb-button wb-quiet"
+                onClick={() => setHub(false)}
+              >
+                {m.common.resumeWorkspace} <ArrowRight size={15} />
               </button>
             )}
-            <button className="wb-button wb-quiet" onClick={() => void openProject()}>
-              <FolderOpen size={15} /> Open project
-            </button>
             <button
+              type="button"
+              className="wb-button wb-quiet"
+              onClick={() => void openProject()}
+            >
+              <FolderOpen size={15} /> {m.common.openProject}
+            </button>
+            <WorkbenchLanguageToggle />
+            <button
+              type="button"
               className="wb-button wb-icon"
               onClick={() => setGuideOpen(true)}
-              aria-label="Open workflow guide"
-              title="Workflow guide"
+              aria-label={m.common.workflowGuide}
+              title={m.common.workflowGuide}
             >
               <CircleHelp size={19} />
             </button>
@@ -1912,11 +1959,12 @@ export default function App() {
         >
           {workspaceProjects.length > 0 && (
             <section className="wb-recents">
-              <h2>Recent firmware</h2>
+              <h2>{m.home.recentFirmware}</h2>
               <div className="wb-recent-list">
                 {workspaceProjects.map((project) => (
                   <div className="wb-recent" key={project.id}>
                     <button
+                      type="button"
                       className="wb-recent-open"
                       onClick={() => void openWorkspaceProject(project.id)}
                       title={project.elf_path}
@@ -1925,16 +1973,17 @@ export default function App() {
                       <span>
                         <strong>{project.name}</strong>
                         <small>
-                          {project.arch || "ELF"} / {project.run_count ?? 0} runs
+                          {project.arch || "ELF"} / {project.run_count ?? 0}{" "}
+                          {m.home.runsCount}
                         </small>
                       </span>
                     </button>
                     <details className="wb-menu">
                       <summary
                         className="wb-button wb-quiet"
-                        aria-label={`History for ${project.name}`}
+                        aria-label={`${m.home.history}: ${project.name}`}
                       >
-                        History <ChevronDown size={14} />
+                        {m.home.history} <ChevronDown size={14} />
                       </summary>
                       <div className="wb-menu-content">
                         {project.last_runs?.map(
@@ -1942,22 +1991,31 @@ export default function App() {
                             run.run_id && (
                               <button
                                 key={run.run_id}
-                                onClick={() => void openWorkspaceRun(project.id, run.run_id!)}
+                                type="button"
+                                onClick={() =>
+                                  void openWorkspaceRun(project.id, run.run_id!)
+                                }
                               >
-                                {index === 0 ? "Latest" : "Run"} /{" "}
-                                {new Date(run.at * 1000).toLocaleString("en-US")}
+                                {index === 0 ? m.home.latestRun : m.home.pastRun} /{" "}
+                                {new Date(run.at * 1000).toLocaleString()}
                               </button>
                             ),
                         )}
                         <button
+                          type="button"
                           disabled={(project.last_runs?.length ?? 0) < 2}
                           onClick={() => void compareProjectRuns(project)}
                         >
-                          Compare last two runs
+                          {m.home.compareLastTwo}
                         </button>
                         <button
+                          type="button"
                           onClick={async () => {
-                            if (!window.confirm(`Remove cached analyses for "${project.name}"?`))
+                            if (
+                              !window.confirm(
+                                `${m.home.confirmRemoveHistory} (${project.name})`,
+                              )
+                            )
                               return;
                             try {
                               await workspaceDeleteProject(project.id);
@@ -1969,7 +2027,7 @@ export default function App() {
                             }
                           }}
                         >
-                          Remove from history
+                          {m.home.removeFromHistory}
                         </button>
                       </div>
                     </details>
@@ -1981,11 +2039,11 @@ export default function App() {
           <footer className="home-footer">
             <span title={cli?.path}>
               <i className={cli ? "wb-engine-ready" : ""} /> PTPN{" "}
-              {cli ? engineTag(cli) : "unavailable"}
+              {cli ? engineTag(cli) : m.home.engineUnavailable}
             </span>
             <span title={elf2tdg?.path}>
               <i className={elf2tdg ? "wb-engine-ready" : ""} /> elf2tdg{" "}
-              {elf2tdg ? engineTag(elf2tdg) : "unavailable"}
+              {elf2tdg ? engineTag(elf2tdg) : m.home.engineUnavailable}
             </span>
           </footer>
         </WorkbenchHome>
@@ -2001,8 +2059,9 @@ export default function App() {
               <div className="wb-panel-heading">
                 <h2>{homeComparison.title}</h2>
                 <button
+                  type="button"
                   className="wb-button wb-icon"
-                  aria-label="Close comparison"
+                  aria-label={m.common.close}
                   onClick={() => setHomeComparison(null)}
                 >
                   <X size={18} />
@@ -2012,9 +2071,20 @@ export default function App() {
             </section>
           </div>
         )}
-        {guideOpen && <WorkflowGuide onClose={() => setGuideOpen(false)} />}
+        {guideOpen && (
+          <Suspense
+            fallback={<div className="wb-stage-loading">{m.common.loadingView}</div>}
+          >
+            <WorkflowGuide onClose={() => setGuideOpen(false)} />
+          </Suspense>
+        )}
         {error && (
-          <button className="toast" role="alert" onClick={() => setError(null)}>
+          <button
+            type="button"
+            className="toast"
+            role="alert"
+            onClick={() => setError(null)}
+          >
             {error}
           </button>
         )}
@@ -2024,24 +2094,29 @@ export default function App() {
 
   return (
     <div
-      className={`workbench-shell ${isBinary ? "workbench-firmware" : "workbench-model"} ${
-        showTaskInspector ? "workbench-with-inspector" : ""
-      }`}
+      className={`workbench-shell ${
+        isBinary ? "workbench-firmware" : "workbench-model"
+      } ${showTaskInspector ? "workbench-with-inspector" : ""}`}
     >
       <header className="workbench-bar">
         <button
+          type="button"
           className="wb-button wb-quiet wb-home-button"
           onClick={() => setHub(true)}
           disabled={operationBusy}
-          title="Back to workflows"
-          aria-label="Back to workflows"
+          title={m.common.backToHome}
+          aria-label={m.common.backToHome}
         >
           <ArrowLeft size={15} /> <WorkbenchBrand />
         </button>
         <div className="wb-current-file" title={currentPath ?? undefined}>
           <FileCode2 size={15} />
           <span>{displayName}</span>
-          {!isBinary && modelDirty && <em className="tm-unsaved-dot" title="Unsaved changes">*</em>}
+          {!isBinary && modelDirty && (
+            <em className="tm-unsaved-dot" title={m.common.unsavedChanges}>
+              *
+            </em>
+          )}
         </div>
 
         <div className="wb-actions wb-toolbar">
@@ -2070,34 +2145,18 @@ export default function App() {
 
               <select
                 className="tm-bar-select"
-                aria-label="Scheduling policy"
+                aria-label={m.toolbar.policyPrefix}
                 disabled={operationBusy}
                 value={effectivePolicy}
-                onChange={(e) => {
-                  const nextPol = e.target.value;
-                  if (nextPol === model.policy) {
-                    setPolicyOverride("");
-                  } else {
-                    setPolicyOverride(nextPol);
-                  }
-                }}
+                onChange={(e) => handlePolicyChange(e.target.value)}
               >
                 {SCHEDULING_POLICIES.map((item) => (
                   <option key={item.id} value={item.id}>
-                    {item.id === model.policy ? `Policy: ${item.label}` : `Override: ${item.label}`}
+                    {item.id === model.policy
+                      ? `${m.toolbar.policyPrefix}: ${item.label}`
+                      : `${m.toolbar.overridePrefix}: ${item.label}`}
                   </option>
                 ))}
-              </select>
-
-              <select
-                className="tm-bar-select"
-                aria-label="Equal-priority tie rule"
-                disabled={operationBusy}
-                value={tie}
-                onChange={(e) => setTie(e.target.value)}
-              >
-                <option value="fifo">Tie: FIFO</option>
-                <option value="arbitrary">Tie: Arbitrary</option>
               </select>
 
               <button
@@ -2113,21 +2172,21 @@ export default function App() {
                       ).length;
                       setStatus(
                         errs > 0
-                          ? { text: `${errs} validation error(s)`, tone: "bad" }
+                          ? { text: `${errs} error(s)`, tone: "bad" }
                           : { text: "Model valid", tone: "good" },
                       );
                     })
                     .catch((err) => setError(String(err)));
                 }}
               >
-                <CheckCircle2 size={14} /> Check
+                <CheckCircle2 size={14} /> {m.toolbar.checkModel}
               </button>
             </>
           )}
 
           <details className="wb-menu">
             <summary className="wb-button wb-quiet">
-              File <ChevronDown size={13} />
+              {m.common.fileMenu} <ChevronDown size={13} />
             </summary>
             <div
               className="wb-menu-content"
@@ -2137,82 +2196,106 @@ export default function App() {
                 }
               }}
             >
-              <button disabled={operationBusy} onClick={startNewModel}>
-                <Plus size={13} /> New task model
+              <button type="button" disabled={operationBusy} onClick={startNewModel}>
+                <Plus size={13} /> {m.toolbar.newTaskModel}
               </button>
               <button
+                type="button"
                 disabled={operationBusy}
                 onClick={() => void (isBinary ? openBinaryDialog() : openSpecDialog())}
               >
-                {isBinary ? "Open ELF" : "Open model (RTSL/DOT/JSON)"}
+                {isBinary ? m.toolbar.openElfFile : m.toolbar.openModelFile}
               </button>
               <button
+                type="button"
                 disabled={operationBusy}
                 onClick={() => void (isBinary ? openElfExample() : openModelExample())}
               >
-                Open example
-              </button>
-              <button disabled={operationBusy} onClick={() => void openProject()}>
-                Open project (.rtpn)
+                {m.common.openExample}
               </button>
               <button
+                type="button"
+                disabled={operationBusy}
+                onClick={() => void openProject()}
+              >
+                {m.common.openProject}
+              </button>
+              <button
+                type="button"
                 disabled={(!currentPath && !model) || operationBusy}
                 onClick={() => void saveProject()}
               >
-                Save project (.rtpn)
+                {m.common.saveProject}
               </button>
             </div>
           </details>
 
+          <WorkbenchLanguageToggle />
+
           <button
+            type="button"
             className="wb-button wb-icon"
-            aria-label="Open workflow guide"
-            title="Workflow guide"
+            aria-label={m.common.workflowGuide}
+            title={m.common.workflowGuide}
             onClick={() => setGuideOpen(true)}
           >
             <CircleHelp size={18} />
           </button>
 
-          {busy && !isBinary ? (
+          {!isBinary && hasCoreAny && (
             <button
+              type="button"
               className="wb-button"
-              disabled={status.text === "CANCELING"}
-              onClick={() => void cancelRun()}
-            >
-              <Square size={14} /> Cancel run
-            </button>
-          ) : !isBinary && hasCoreAny ? (
-            <button
-              className="wb-button wb-primary"
               disabled={operationBusy}
+              title={m.toolbar.unassignedCoresHint}
               onClick={() => {
                 setActiveStage("resources");
                 void runAllocation();
               }}
             >
-              <Sparkles size={15} /> Explore allocations
+              <Sparkles size={15} /> {m.toolbar.exploreAllocations}
+            </button>
+          )}
+
+          {busy && !isBinary ? (
+            <button
+              type="button"
+              className="wb-button"
+              disabled={status.text === "CANCELING"}
+              onClick={() => void cancelRun()}
+            >
+              <Square size={14} /> {m.toolbar.cancelRun}
             </button>
           ) : (
             <button
+              type="button"
               className="wb-button wb-primary"
               disabled={!canRun}
               title={
-                profileConflict
-                  ? "Select the CPU required by the board profile"
+                !isBinary && hasCoreAny
+                  ? m.toolbar.unassignedCoresHint
                   : !isBinary && blockingErrorCount > 0
                     ? `Resolve ${blockingErrorCount} model error(s) before running`
                     : undefined
               }
               onClick={() => {
                 if (isBinary) {
-                  if (currentPath) void runBinary(currentPath, false);
+                  if (currentPath) void runBinaryWithSetup(currentPath);
                 } else {
                   void runVerification();
                 }
               }}
             >
               {busy ? <RefreshCw size={15} className="spin" /> : <Play size={15} />}
-              {busy ? "Analyzing..." : isBinary ? "Run timing analysis" : "Run verification"}
+              {busy
+                ? m.toolbar.analyzing
+                : isBinary
+                  ? optionsDirty
+                    ? m.toolbar.rerunTimingDirty
+                    : m.toolbar.runTimingAnalysis
+                  : optionsDirty
+                    ? m.toolbar.rerunVerificationDirty
+                    : m.toolbar.runVerification}
             </button>
           )}
         </div>
@@ -2227,14 +2310,19 @@ export default function App() {
           locks: model?.locks.length ?? 0,
           cores: model?.cores ?? 1,
           issues: diagnostics.length,
+          blockingErrors: blockingErrorCount,
           runs: snapshots.length,
           hasFirmware: Boolean(binary),
+          hasResults: Boolean(analysis?.result.ok),
+          elfCpuLabel: activeElfCpuLabel,
+          elfFunctions: binary?.functions ?? 0,
+          elfWcetRoots: elfWcetRootsCount,
         }}
         onStageChange={setActiveStage}
         onSwitchToFirmware={() => {
           if (binary) {
             setWorkflow("binary");
-            setActiveStage("analysis");
+            setActiveStage(activeElfCpuLabel ? "analysis" : "configuration");
           }
         }}
         onSwitchToModel={() => {
@@ -2253,516 +2341,380 @@ export default function App() {
               <p>{stage.subtitle}</p>
             </div>
             <div className="wb-actions">
-              {activeStage === "cfg" && (
-                <button
-                  className="wb-button"
-                  disabled={!binary}
-                  onClick={() => setActiveStage("functions")}
-                >
-                  Find function
-                </button>
-              )}
-              {doc && activeStage !== "cfg" && (
-                <button className="wb-button wb-quiet" onClick={() => void copyStage()}>
-                  <Copy size={14} /> Copy
-                </button>
-              )}
-              {stage.previewable &&
-                (isBinary
-                  ? Boolean(binary)
-                  : activeStage === "dag"
-                    ? Boolean(analysis?.result.tdg_mermaid)
-                    : Boolean(analysis)) && (
-                <button className="wb-button" onClick={openPreview}>
-                  <Eye size={15} /> {activeStage === "cfg" ? "Program graph" : "Preview graph"}
-                </button>
-              )}
-              {!isBinary && section?.label === "Results" && analysis && (
-                <details className="wb-menu">
-                  <summary className="wb-button">
-                    Export <ChevronDown size={13} />
-                  </summary>
-                  <div className="wb-menu-content">
-                    <button onClick={() => void exportReport("md")}>Markdown report</button>
-                    <button onClick={() => void exportReport("json")}>JSON report</button>
-                  </div>
-                </details>
-              )}
+              {doc &&
+                activeStage !== "cfg" &&
+                activeStage !== "elf" &&
+                activeStage !== "ptpn" &&
+                activeStage !== "state" &&
+                activeStage !== "timeline" && (
+                  <button
+                    type="button"
+                    className="wb-button wb-quiet"
+                    onClick={() => void copyStage()}
+                  >
+                    <Copy size={14} /> {m.common.copy}
+                  </button>
+                )}
+              {!isBinary &&
+                (section?.id === "results" || section?.id === "evidence") &&
+                analysis && (
+                  <details className="wb-menu">
+                    <summary className="wb-button">
+                      {m.common.export} <ChevronDown size={13} />
+                    </summary>
+                    <div className="wb-menu-content">
+                      <button type="button" onClick={() => void exportReport("md")}>
+                        {m.common.exportMd}
+                      </button>
+                      <button type="button" onClick={() => void exportReport("json")}>
+                        {m.common.exportJson}
+                      </button>
+                    </div>
+                  </details>
+                )}
             </div>
           </header>
 
           {relatedStages.length > 1 && (
-            <nav className="wb-subnav" aria-label={`${section?.label} views`}>
+            <nav className="wb-subnav" aria-label="Section sub-views">
               {relatedStages
-                .filter((item) => !(isRawPtpn && (item === "tasks" || item === "dependencies" || item === "resources")))
+                .filter(
+                  (item) =>
+                    !(
+                      isRawPtpn &&
+                      (item === "tasks" ||
+                        item === "dependencies" ||
+                        item === "resources")
+                    ),
+                )
                 .map((item) => (
                   <button
                     key={item}
+                    type="button"
                     onClick={() => setActiveStage(item)}
                     aria-current={item === activeStage ? "page" : undefined}
                   >
-                    {STAGES[item].label}
+                    {stageMeta(item, isBinary, m).label}
                   </button>
                 ))}
             </nav>
           )}
 
           {(optionsDirty ||
-            (lastRun && (section?.label === "Results" || section?.label === "Evidence"))) && (
+            (lastRun &&
+              (section?.id === "results" ||
+                section?.id === "evidence" ||
+                section?.id === "timing"))) && (
             <p className="wb-run-context">
               {lastRun && (
                 <>
-                  Displayed run: <strong>{lastRun}</strong>
+                  {m.toolbar.displayedRun}: <strong>{lastRun}</strong>
                 </>
               )}
               {modelChangedSinceRun ? (
-                <span>Task model was edited after this run; re-run verification to refresh results.</span>
+                <span>{m.toolbar.modelEditedNotice}</span>
               ) : (
-                optionsDirty && <span>Configuration changes apply to the next run.</span>
+                optionsDirty && <span>{m.toolbar.configEditedNotice}</span>
               )}
             </p>
           )}
 
           <div className="wb-stage-content">
-            {!isBinary && activeStage === "tasks" && model ? (
-              <TaskTable
-                model={model}
-                activePolicy={effectivePolicy}
-                selectedTaskId={selectedTaskId}
-                diagnostics={diagnostics}
-                computedPriorities={computedPriorities}
-                runMetrics={runMetricsMap}
-                disabled={operationBusy}
-                onSelectTask={(id) => {
-                  setSelectedEdgeId(null);
-                  setSelectedTaskId(id);
-                }}
-                onAddTask={() => dispatchModel({ type: "add_task" })}
-                onUpdateTask={(id, updater) =>
-                  dispatchModel({ type: "update_task", taskId: id, updater })
-                }
-                onBatchUpdateTasks={(ids, updater) =>
-                  dispatchModel({ type: "batch_update_tasks", taskIds: ids, updater })
-                }
-                onDeleteTasks={(ids) => {
-                  dispatchModel({ type: "delete_tasks", taskIds: ids });
-                  if (selectedTaskId && ids.includes(selectedTaskId)) {
-                    setSelectedTaskId(null);
+            <Suspense
+              fallback={
+                <div className="wb-stage-loading">{m.common.loadingView}</div>
+              }
+            >
+              {!isBinary && activeStage === "tasks" && model ? (
+                <TaskTable
+                  model={model}
+                  activePolicy={effectivePolicy}
+                  selectedTaskId={selectedTaskId}
+                  diagnostics={diagnostics}
+                  computedPriorities={computedPriorities}
+                  runMetrics={runMetricsMap}
+                  disabled={operationBusy}
+                  onSelectTask={(id) => {
+                    setSelectedEdgeId(null);
+                    setSelectedTaskId(id);
+                  }}
+                  onAddTask={() => dispatchModel({ type: "add_task" })}
+                  onUpdateTask={(id, updater) =>
+                    dispatchModel({ type: "update_task", taskId: id, updater })
                   }
-                }}
-              />
-            ) : !isBinary && activeStage === "dependencies" && model ? (
-              <DependencyGraph
-                model={model}
-                activePolicy={effectivePolicy}
-                selectedTaskId={selectedTaskId}
-                selectedEdgeId={selectedEdgeId}
-                disabled={operationBusy}
-                onSelectTask={(id) => {
-                  setSelectedEdgeId(null);
-                  setSelectedTaskId(id);
-                }}
-                onSelectEdge={(edgeId) => {
-                  setSelectedTaskId(null);
-                  setSelectedEdgeId(edgeId);
-                }}
-                onUpdateTask={(id, updater) =>
-                  dispatchModel({ type: "update_task", taskId: id, updater })
-                }
-                onAddEdge={(edge) => dispatchModel({ type: "add_edge", edge })}
-                onDeleteEdge={(edgeId) => {
-                  dispatchModel({ type: "delete_edge", edgeId });
-                  if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
-                }}
-              />
-            ) : !isBinary && activeStage === "resources" && model ? (
-              <ResourceMatrix
-                model={model}
-                allocation={allocation}
-                allocateBusy={allocateBusy}
-                disabled={operationBusy}
-                onUpdateSystem={(patch) => dispatchModel({ type: "update_system", patch })}
-                onUpdateTask={(id, updater) =>
-                  dispatchModel({ type: "update_task", taskId: id, updater })
-                }
-                onUpsertLock={(lock) => dispatchModel({ type: "upsert_lock", lock })}
-                onDeleteLock={(lockId) => dispatchModel({ type: "delete_lock", lockId })}
-                onSelectTask={(id) => {
-                  setSelectedTaskId(id);
-                  setActiveStage("tasks");
-                }}
-                onRunAllocation={() => void runAllocation()}
-                onAdoptAllocation={(assignment) => {
-                  dispatchModel({ type: "apply_allocation", assignment });
-                  setStatus({ text: "Core allocation adopted", tone: "good" });
-                }}
-              />
-            ) : !isBinary && activeStage === "source" && model ? (
-              <SourceView
-                model={model}
-                modelVersion={modelVersion}
-                disabled={operationBusy}
-                onApplyModel={(next) => {
-                  loadModel(next, true);
-                  setSelectedTaskId(next.tasks[0]?.id ?? null);
-                  setStatus({ text: "Applied source edits", tone: "accent" });
-                }}
-              />
-            ) : activeStage === "configuration" ? (
-              isBinary ? (
-                <BinaryConfiguration
-                  binary={binary}
-                  options={binaryOptions}
-                  profiles={profiles}
-                  busy={operationBusy}
-                  loopBounds={loopBounds}
-                  onLoopBoundsChange={setLoopBounds}
-                  onOptionsChange={setBinaryOptions}
-                  onReloadProfiles={() => {
-                    void binaryProfiles()
-                      .then(setProfiles)
-                      .catch((reason) => setError(String(reason)));
+                  onBatchUpdateTasks={(ids, updater) =>
+                    dispatchModel({
+                      type: "batch_update_tasks",
+                      taskIds: ids,
+                      updater,
+                    })
+                  }
+                  onDeleteTasks={(ids) => {
+                    dispatchModel({ type: "delete_tasks", taskIds: ids });
+                    if (selectedTaskId && ids.includes(selectedTaskId)) {
+                      setSelectedTaskId(null);
+                    }
                   }}
                 />
-              ) : (
+              ) : !isBinary && activeStage === "dependencies" && model ? (
+                <DependencyGraph
+                  model={model}
+                  activePolicy={effectivePolicy}
+                  selectedTaskId={selectedTaskId}
+                  selectedEdgeId={selectedEdgeId}
+                  disabled={operationBusy}
+                  onSelectTask={(id) => {
+                    setSelectedEdgeId(null);
+                    setSelectedTaskId(id);
+                  }}
+                  onSelectEdge={(edgeId) => {
+                    setSelectedTaskId(null);
+                    setSelectedEdgeId(edgeId);
+                  }}
+                  onUpdateTask={(id, updater) =>
+                    dispatchModel({ type: "update_task", taskId: id, updater })
+                  }
+                  onAddEdge={(edge) => dispatchModel({ type: "add_edge", edge })}
+                  onDeleteEdge={(edgeId) => {
+                    dispatchModel({ type: "delete_edge", edgeId });
+                    if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
+                  }}
+                />
+              ) : !isBinary && activeStage === "resources" && model ? (
+                <ResourceMatrix
+                  model={model}
+                  allocation={allocation}
+                  allocateBusy={allocateBusy}
+                  disabled={operationBusy}
+                  onUpdateSystem={(patch) =>
+                    dispatchModel({ type: "update_system", patch })
+                  }
+                  onUpdateTask={(id, updater) =>
+                    dispatchModel({ type: "update_task", taskId: id, updater })
+                  }
+                  onUpsertLock={(lock) =>
+                    dispatchModel({ type: "upsert_lock", lock })
+                  }
+                  onDeleteLock={(lockId) =>
+                    dispatchModel({ type: "delete_lock", lockId })
+                  }
+                  onSelectTask={(id) => {
+                    setSelectedTaskId(id);
+                    setActiveStage("tasks");
+                  }}
+                  onRunAllocation={() => void runAllocation()}
+                  onAdoptAllocation={(assignment) => {
+                    dispatchModel({ type: "apply_allocation", assignment });
+                    setStatus({ text: "Core allocation adopted", tone: "good" });
+                  }}
+                />
+              ) : !isBinary && activeStage === "source" && model ? (
+                <SourceView
+                  model={model}
+                  modelVersion={modelVersion}
+                  disabled={operationBusy}
+                  onApplyModel={(next) => {
+                    loadModel(next, true);
+                    setSelectedTaskId(next.tasks[0]?.id ?? null);
+                    setStatus({ text: "Applied source edits", tone: "accent" });
+                  }}
+                />
+              ) : activeStage === "configuration" ? (
+                isBinary ? (
+                  <BinaryConfiguration
+                    binary={binary}
+                    setup={hardwareSetup}
+                    activeBoardProfilePath={binaryRunOptions?.board_profile}
+                    profiles={profiles}
+                    busy={operationBusy}
+                    onSetupChange={setHardwareSetup}
+                    onRunWithSetup={(next) => {
+                      if (currentPath) void runBinaryWithSetup(currentPath, next);
+                    }}
+                    onBrowseCfgOnly={
+                      binary ? () => setActiveStage("overview") : undefined
+                    }
+                    onReloadProfiles={() => {
+                      void binaryProfiles()
+                        .then(setProfiles)
+                        .catch((reason) => setError(String(reason)));
+                    }}
+                  />
+                ) : (
+                  <PtpnSolverConfig
+                    model={model}
+                    effectivePolicy={effectivePolicy}
+                    tie={tie}
+                    budget={budget}
+                    solverOptions={solverOptions}
+                    busy={operationBusy}
+                    canRun={canRun}
+                    onPolicyChange={handlePolicyChange}
+                    onTieChange={setTie}
+                    onBudgetChange={setBudget}
+                    onSolverOptionsChange={setSolverOptions}
+                    onRunVerification={() => void runVerification()}
+                  />
+                )
+              ) : activeStage === "results" && !isBinary && analysis ? (
                 <div className="wb-document">
-                  <section className="wb-panel">
-                    <h2>Exploration budgets</h2>
-                    <p className="wb-muted">
-                      Set state-space, wall-clock, and memory limits passed to ptpn. Enter zero to disable time or memory bounds.
-                    </p>
-                    <fieldset className="wb-fields" disabled={operationBusy}>
-                      {(
-                        [
-                          ["State limit", "maxStates", 100, 1_000_000],
-                          ["Time limit (s)", "timeoutSecs", 0, 3_600],
-                          ["Memory limit (MB)", "maxMemoryMb", 0, 65_536],
-                        ] as const
-                      ).map(([label, key, min, max]) => (
-                        <label key={key}>
-                          <span>{label}</span>
-                          <input
-                            type="number"
-                            min={min}
-                            max={max}
-                            value={budget[key]}
-                            onChange={(event) => {
-                              const value = Number(event.target.value);
-                              setBudget((previous) => ({ ...previous, [key]: value }));
-                            }}
-                            onBlur={() => {
-                              setBudget((previous) => {
-                                const value = previous[key];
-                                const nonzeroMinimum =
-                                  key === "timeoutSecs"
-                                    ? 5
-                                    : key === "maxMemoryMb"
-                                      ? 64
-                                      : min;
-                                const next =
-                                  min === 0 && value === 0
-                                    ? 0
-                                    : Math.max(nonzeroMinimum, Math.min(max, Math.round(value)));
-                                return next === value ? previous : { ...previous, [key]: next };
-                              });
-                            }}
-                          />
-                        </label>
-                      ))}
-                    </fieldset>
-                  </section>
-
-                  <section className="wb-panel">
-                    <h2>Solver &amp; verification options (PTPN v2.0)</h2>
-                    <p className="wb-muted">
-                      Configure state-space reductions, DBM canonicalization, periodic certification, suspension bounds, and focused single-task WCRT.
-                    </p>
-                    <fieldset className="wb-fields" disabled={operationBusy}>
-                      <label>
-                        <span>Reduction pass</span>
-                        <select
-                          value={solverOptions.reduction}
-                          onChange={(e) =>
-                            setSolverOptions((prev) => ({ ...prev, reduction: e.target.value }))
-                          }
-                        >
-                          <option value="none">None (full SCG)</option>
-                          <option value="upper-bound">Upper-bound zone merging</option>
-                          <option value="cone">Per-task cone projection</option>
-                          <option value="symmetry">Symmetry quotient</option>
-                          <option value="screen">Two-stage HiGHS screen</option>
-                        </select>
-                      </label>
-                      <label>
-                        <span>Zone canonicalization</span>
-                        <select
-                          value={solverOptions.canonicalization}
-                          onChange={(e) =>
-                            setSolverOptions((prev) => ({
-                              ...prev,
-                              canonicalization: e.target.value,
-                            }))
-                          }
-                        >
-                          <option value="equality">Equality</option>
-                          <option value="max-lower">Max lower bound</option>
-                          <option value="intersection">Intersection</option>
-                        </select>
-                      </label>
-                      <label>
-                        <span>WCRT time horizon</span>
-                        <input
-                          type="number"
-                          min={0}
-                          placeholder="Unlimited"
-                          value={solverOptions.horizon}
-                          onChange={(e) =>
-                            setSolverOptions((prev) => ({ ...prev, horizon: e.target.value }))
-                          }
-                        />
-                      </label>
-                      <label>
-                        <span>Preemption recovery cost</span>
-                        <input
-                          type="number"
-                          min={0}
-                          placeholder="0"
-                          value={solverOptions.recoveryCost}
-                          onChange={(e) =>
-                            setSolverOptions((prev) => ({ ...prev, recoveryCost: e.target.value }))
-                          }
-                        />
-                      </label>
-                      <label>
-                        <span>Focused task WCRT</span>
-                        <select
-                          value={solverOptions.focusedMode}
-                          onChange={(e) =>
-                            setSolverOptions((prev) => ({
-                              ...prev,
-                              focusedMode: e.target.value as SolverOptionsState["focusedMode"],
-                            }))
-                          }
-                        >
-                          <option value="none">All tasks (full)</option>
-                          <option value="priority-wcrt">Priority WCRT (--priority-wcrt)</option>
-                          <option value="response-dominance">Response dominance (--response-dominance)</option>
-                        </select>
-                      </label>
-                      {solverOptions.focusedMode !== "none" && (
-                        <label>
-                          <span>Focused target task</span>
-                          <input
-                            list="wb-solver-task-ids"
-                            placeholder="Task ID"
-                            value={solverOptions.focusedTask}
-                            onChange={(e) =>
-                              setSolverOptions((prev) => ({ ...prev, focusedTask: e.target.value }))
+                  <SchedulingResults
+                    payload={analysis}
+                    onReplay={() => {
+                      setSelectedWitnessId(null);
+                      setActiveStage("replay");
+                    }}
+                    onReplayWitness={(witnessId) => {
+                      setSelectedWitnessId(witnessId);
+                      setActiveStage("replay");
+                    }}
+                    onStateSpace={() => setActiveStage("state")}
+                    onConfigure={() => setActiveStage("configuration")}
+                    onOpenBenchmark={() => setActiveStage("semantics")}
+                    onSelectTask={
+                      model
+                        ? (taskName) => {
+                            if (model.tasks.some((t) => t.id === taskName)) {
+                              setSelectedTaskId(taskName);
+                              setSelectedEdgeId(null);
+                              setActiveStage("tasks");
                             }
-                          />
-                        </label>
-                      )}
-                    </fieldset>
-                    <datalist id="wb-solver-task-ids">
-                      {(model?.tasks ?? []).map((t) => (
-                        <option key={t.id} value={t.id} />
-                      ))}
-                    </datalist>
-                    <div className="tm-check-row" style={{ marginTop: 12 }}>
-                      <label>
-                        <input
-                          type="checkbox"
-                          disabled={operationBusy}
-                          checked={solverOptions.extrapolation}
-                          onChange={(e) =>
-                            setSolverOptions((prev) => ({
-                              ...prev,
-                              extrapolation: e.target.checked,
-                            }))
                           }
-                        />
-                        <span>Enable k-extrapolation</span>
-                      </label>
-                      <label>
-                        <input
-                          type="checkbox"
-                          disabled={operationBusy}
-                          checked={solverOptions.stopOnMiss}
-                          onChange={(e) =>
-                            setSolverOptions((prev) => ({
-                              ...prev,
-                              stopOnMiss: e.target.checked,
-                            }))
-                          }
-                        />
-                        <span>Stop on first miss/deadlock</span>
-                      </label>
-                      <label>
-                        <input
-                          type="checkbox"
-                          disabled={operationBusy}
-                          checked={solverOptions.certifyPeriodic}
-                          onChange={(e) =>
-                            setSolverOptions((prev) => ({
-                              ...prev,
-                              certifyPeriodic: e.target.checked,
-                            }))
-                          }
-                        />
-                        <span>Certify periodic non-completion</span>
-                      </label>
-                      <label>
-                        <input
-                          type="checkbox"
-                          disabled={operationBusy}
-                          checked={solverOptions.checkMaxSuspension}
-                          onChange={(e) =>
-                            setSolverOptions((prev) => ({
-                              ...prev,
-                              checkMaxSuspension: e.target.checked,
-                            }))
-                          }
-                        />
-                        <span>Check max continuous suspension</span>
-                      </label>
-                    </div>
-                    {solverOptions.checkMaxSuspension && (
-                      <fieldset className="wb-fields" style={{ marginTop: 10 }} disabled={operationBusy}>
-                        <label>
-                          <span>Suspension threshold</span>
-                          <input
-                            type="number"
-                            min={0}
-                            step="any"
-                            placeholder="Optional"
-                            value={solverOptions.maxSuspensionThreshold}
-                            onChange={(e) =>
-                              setSolverOptions((prev) => ({
-                                ...prev,
-                                maxSuspensionThreshold: e.target.value,
-                              }))
-                            }
-                          />
-                        </label>
-                        <label>
-                          <span>Suspension target task</span>
-                          <input
-                            list="wb-solver-task-ids"
-                            placeholder="All tasks"
-                            value={solverOptions.maxSuspensionTask}
-                            onChange={(e) =>
-                              setSolverOptions((prev) => ({
-                                ...prev,
-                                maxSuspensionTask: e.target.value,
-                              }))
-                            }
-                          />
-                        </label>
-                      </fieldset>
-                    )}
-                  </section>
+                        : undefined
+                    }
+                  />
+                  {history.length > 0 && (
+                    <details className="wb-panel wb-disclosure">
+                      <summary>{s.ptpnSub.resHistoryTitle}</summary>
+                      <ul className="wb-history">
+                        {history.map((entry, index) => (
+                          <li key={`${entry.time}-${index}`}>
+                            <time>{entry.time}</time>
+                            <strong>{entry.verdict}</strong>
+                            <span>{entry.detail}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      <button
+                        type="button"
+                        className="wb-button"
+                        disabled={snapshots.length < 2}
+                        onClick={() => setCompareOpen(true)}
+                      >
+                        {s.ptpnSub.resCompareRunsBtn}
+                      </button>
+                    </details>
+                  )}
                 </div>
-              )
-            ) : activeStage === "results" && analysis ? (
-              <div className="wb-document">
-                <SchedulingResults
-                  payload={analysis}
-                  onReplay={() => {
-                    setSelectedWitnessId(null);
-                    setActiveStage("replay");
-                  }}
-                  onReplayWitness={(witnessId) => {
-                    setSelectedWitnessId(witnessId);
-                    setActiveStage("replay");
-                  }}
-                  onStateSpace={() => setActiveStage("state")}
-                  onConfigure={() => setActiveStage("configuration")}
-                  onSelectTask={
-                    model
-                      ? (taskName) => {
-                          if (model.tasks.some((t) => t.id === taskName)) {
-                            setSelectedTaskId(taskName);
-                            setSelectedEdgeId(null);
-                            setActiveStage("tasks");
-                          }
-                        }
+              ) : activeStage === "timeline" && !isBinary && analysis ? (
+                <VisualTimeline
+                  tasks={taskMetricsList}
+                  timeUnit={model?.timeUnit ?? "ms"}
+                  rawDoc={doc}
+                />
+              ) : activeStage === "ptpn" && !isBinary && analysis ? (
+                <InlineGraphStage
+                  graph={analysis.ptpn_graph}
+                  doc={doc}
+                  stageKey="spec-ptpn"
+                  onFullscreen={
+                    analysis.ptpn_graph
+                      ? () =>
+                          setPreview({
+                            graph: analysis.ptpn_graph!,
+                            title: m.stages.ptpn.title,
+                            footer: "PTPN",
+                          })
                       : undefined
                   }
                 />
-                {history.length > 0 && (
-                  <details className="wb-panel wb-disclosure">
-                    <summary>Run history &amp; model diff</summary>
-                    <ul className="wb-history">
-                      {history.map((entry, index) => (
-                        <li key={`${entry.time}-${index}`}>
-                          <time>{entry.time}</time>
-                          <strong>{entry.verdict}</strong>
-                          <span>{entry.detail}</span>
-                        </li>
-                      ))}
-                    </ul>
-                    <button
-                      className="wb-button"
-                      disabled={snapshots.length < 2}
-                      onClick={() => setCompareOpen(true)}
-                    >
-                      Compare last two runs &amp; model diff
-                    </button>
-                  </details>
-                )}
-              </div>
-            ) : activeStage === "overview" && binary ? (
-              <BinaryOverview
-                binary={binary}
-                onApplyPreset={(cpu, freq) => {
-                  setBinaryOptions((previous) => ({ ...previous, cpu, freq }));
-                  setActiveStage("configuration");
-                }}
-                onSelectFunction={(row) => {
-                  setActiveStage("cfg");
-                  void loadFunctionCfg(functionSelector(row));
-                }}
-              />
-            ) : activeStage === "functions" && binary ? (
-              <BinaryFunctions
-                binary={binary}
-                onSelect={(row) => {
-                  setActiveStage("cfg");
-                  void loadFunctionCfg(functionSelector(row));
-                }}
-              />
-            ) : activeStage === "elf" && binary ? (
-              <CodeStage
-                doc={
-                  binary.elf_view.length > ELF_TEXT_CHAR_LIMIT
-                    ? `${binary.elf_view.slice(0, ELF_TEXT_CHAR_LIMIT)}\n\nFull layout: ${binary.artifacts_dir}`
-                    : binary.elf_view
-                }
-                stageKey="binary-elf"
-              />
-            ) : activeStage === "cfg" && binary ? (
-              <BinaryCfg
-                cfg={functionCfg}
-                loading={cfgLoading}
-                error={cfgError}
-                selector={cfgSelector ?? ""}
-                highlightPath={wcetPath}
-                onReload={() => {
-                  if (cfgSelector) void loadFunctionCfg(cfgSelector, wcetPath);
-                }}
-                onSetLoopBound={(header, bound) => {
-                  setLoopBounds((prev) => [
-                    ...prev.filter((item) => item.header !== header),
-                    { header, bound },
-                  ]);
-                  setStatus({ text: `Added loop bound ${header} -> ${bound}`, tone: "accent" });
-                }}
-              />
-            ) : activeStage === "analysis" && binary ? (
-              <div className="wb-document">
+              ) : activeStage === "state" && !isBinary && analysis ? (
+                <InlineGraphStage
+                  graph={analysis.state_graph}
+                  doc={doc}
+                  stageKey="spec-state"
+                  onFullscreen={
+                    analysis.state_graph
+                      ? () =>
+                          setPreview({
+                            graph: analysis.state_graph!,
+                            title: m.stages.state.title,
+                            footer: "State-Class Graph",
+                          })
+                      : undefined
+                  }
+                />
+              ) : activeStage === "overview" && binary ? (
+                <BinaryOverview
+                  binary={binary}
+                  busy={operationBusy}
+                  onQuickPresetRun={triggerQuickPreset}
+                  onOpenHardwareSetup={() => setActiveStage("configuration")}
+                  onOpenFunctions={() => setActiveStage("functions")}
+                  onOpenTimingResults={() => setActiveStage("analysis")}
+                  onSelectFunction={(row) => {
+                    setActiveStage("cfg");
+                    void loadFunctionCfg(functionSelector(row));
+                  }}
+                  onSelectSelector={(sel) => {
+                    setActiveStage("cfg");
+                    void loadFunctionCfg(sel);
+                  }}
+                />
+              ) : activeStage === "functions" && binary ? (
+                <BinaryFunctions
+                  binary={binary}
+                  onSelect={(row) => {
+                    setActiveStage("cfg");
+                    void loadFunctionCfg(functionSelector(row));
+                  }}
+                />
+              ) : activeStage === "elf" && binary ? (
+                <BinaryElfLayout binary={binary} />
+              ) : activeStage === "cfg" && binary ? (
+                <BinaryCfg
+                  cfg={functionCfg}
+                  loading={cfgLoading}
+                  error={cfgError}
+                  selector={cfgSelector ?? ""}
+                  functionRows={binary.function_rows}
+                  loopBounds={hardwareSetup.loopBounds}
+                  highlightPath={wcetPath}
+                  hasProgramGraph={Boolean(binary.cfg_svg || binary.cfg_graph)}
+                  onSelectFunction={(sel) => void loadFunctionCfg(sel)}
+                  onClearHighlightPath={() => setWcetPath(null)}
+                  onOpenProgramGraph={openProgramGraphModal}
+                  onReload={() => {
+                    if (cfgSelector) void loadFunctionCfg(cfgSelector, wcetPath);
+                  }}
+                  onSetLoopBound={(header, bound) => {
+                    const norm = normalizeHexAddress(header).toLowerCase();
+                    setHardwareSetup((prev) => ({
+                      ...prev,
+                      enableWcet: true,
+                      loopBounds: [
+                        ...prev.loopBounds.filter(
+                          (item) =>
+                            normalizeHexAddress(item.header).toLowerCase() !== norm,
+                        ),
+                        { header: normalizeHexAddress(header), bound },
+                      ],
+                    }));
+                    setStatus({
+                      text: `Loop bound ${header} -> ${bound}x`,
+                      tone: "accent",
+                    });
+                  }}
+                  onTriggerRerun={
+                    currentPath ? () => void runBinaryWithSetup(currentPath) : undefined
+                  }
+                />
+              ) : activeStage === "analysis" && binary ? (
                 <BinaryAnalysisView
                   binary={binary}
                   options={binaryRunOptions ?? {}}
+                  profiles={profiles}
+                  busy={operationBusy}
                   onOpenConfig={() => setActiveStage("configuration")}
                   onOpenCfg={() => setActiveStage("cfg")}
                   onOpenMapping={() => setActiveStage("mapping")}
@@ -2770,138 +2722,175 @@ export default function App() {
                     setActiveStage("cfg");
                     void loadFunctionCfg(selector, path);
                   }}
+                  onQuickEnableWcet={
+                    currentPath
+                      ? () => {
+                          const next: HardwareSetupState = {
+                            ...hardwareSetup,
+                            mode: "managed",
+                            cpu:
+                              hardwareSetup.cpu ||
+                              activeElfCpuLabel ||
+                              "cortex-m4",
+                            enableWcet: true,
+                          };
+                          void runBinaryWithSetup(currentPath, next, "analysis");
+                        }
+                      : undefined
+                  }
                 />
-                <details className="wb-panel wb-disclosure">
-                  <summary>Compare board profiles</summary>
-                  <BinaryCompare
-                    elfPath={binary.elf_path}
-                    profiles={profiles}
-                    cpu={binaryRunOptions?.cpu ?? ""}
-                    freq={binaryRunOptions?.freq ?? ""}
-                    defaultProfile={binaryRunOptions?.board_profile ?? ""}
-                  />
-                </details>
-              </div>
-            ) : activeStage === "mapping" && binary ? (
-              <TaskMappingWizard
-                binary={binary}
-                existingModel={model}
-                onOpenConfig={() => setActiveStage("configuration")}
-                onRefreshModelTimings={(candidates, runId) => {
-                  dispatchModel({ type: "refresh_elf_timings", candidates, runId });
-                  setWorkflow("spec");
-                  setActiveStage("tasks");
-                  setStatus({ text: "Refreshed ELF timings in task model", tone: "good" });
-                }}
-                onPromoteModel={(promoted) => {
-                  loadModel(promoted, true);
-                  setPolicyOverride("");
-                  setSelectedTaskId(promoted.tasks[0]?.id ?? null);
-                  setSelectedEdgeId(null);
-                  setWorkflow("spec");
-                  setActiveStage("tasks");
-                  setStatus({
-                    text: `Promoted ${promoted.tasks.length} ELF tasks (cycles)`,
-                    tone: "good",
-                  });
-                }}
-              />
-            ) : activeStage === "semantics" && !isBinary ? (
-              <SemanticsStage
-                policy={resultPolicy}
-                tie={specRunConfig?.tie ?? tie}
-                describeText={describeText}
-                describeBusy={describeBusy}
-                onRefreshDescription={() => void refreshDescription()}
-                sweep={sweep}
-                sweepBusy={sweepBusy}
-                sweepProgress={sweepProgress}
-                sweepBudget={{ maxStates: sweepMaxStates, timeoutSecs: sweepTimeoutSecs }}
-                canSweep={Boolean(model || currentPath) && (!operationBusy || sweepBusy)}
-                onRunSweep={() => void runSweep()}
-                onAdoptPolicy={
-                  model
-                    ? (polId) => {
-                        dispatchModel({ type: "update_system", patch: { policy: polId } });
-                        setPolicyOverride("");
-                        setStatus({ text: `Model policy set to ${polId}`, tone: "good" });
-                      }
-                    : undefined
-                }
-              />
-            ) : activeStage === "dag" && analysis ? (
-              <div className="wb-document">
-                {analysis.result.tdg_mermaid && (
-                  <details className="wb-panel wb-disclosure" open>
-                    <summary>TDG Mermaid flowchart (ptpn analyze --export-tdg)</summary>
-                    <Mermaid chart={analysis.result.tdg_mermaid} />
-                  </details>
-                )}
-                <CodeStage doc={doc} stageKey={`${workflow}-${activeStage}`} />
-              </div>
-            ) : activeStage === "replay" &&
-              analysis &&
-              (analysis.result.scg.valid ||
-                collectReplayWitnesses(analysis).length > 0) ? (
-              compareMode ? (
-                <ReplayCompare
-                  lanes={compareLanes}
-                  busy={compareBusy}
-                  progress={compareProgress}
-                  selected={compareSelected}
-                  onToggle={toggleComparePolicy}
-                  onRun={() => {
-                    if (!operationBusy) void runPolicyComparison();
+              ) : activeStage === "mapping" && binary ? (
+                <TaskMappingWizard
+                  binary={binary}
+                  existingModel={model}
+                  onOpenConfig={() => setActiveStage("configuration")}
+                  onRefreshModelTimings={(candidates, runId) => {
+                    dispatchModel({
+                      type: "refresh_elf_timings",
+                      candidates,
+                      runId,
+                    });
+                    setWorkflow("spec");
+                    setActiveStage("tasks");
+                    setStatus({
+                      text: "Refreshed ELF timings in task model",
+                      tone: "good",
+                    });
                   }}
-                  onClose={() => setCompareMode(false)}
-                  maxStates={Math.min(budget.maxStates, 5_000)}
-                  timeoutSecs={Math.min(budget.timeoutSecs || 20, 20)}
-                  tie={tie}
-                  modelLabel={displayName}
+                  onPromoteModel={(promoted) => {
+                    loadModel(promoted, true);
+                    setPolicyOverride("");
+                    setSelectedTaskId(promoted.tasks[0]?.id ?? null);
+                    setSelectedEdgeId(null);
+                    setWorkflow("spec");
+                    setActiveStage("tasks");
+                    setStatus({
+                      text: `Promoted ${promoted.tasks.length} ELF tasks`,
+                      tone: "good",
+                    });
+                  }}
                 />
-              ) : (
-                <ScgReplay
-                  scg={analysis.result.scg}
-                  trace={analysis.deadlock_trace}
-                  witnesses={collectReplayWitnesses(analysis)}
-                  initialWitnessId={selectedWitnessId}
-                  modelLabel={displayName}
-                  policy={resultPolicy.label}
+              ) : activeStage === "semantics" && !isBinary ? (
+                <SemanticsStage
+                  policy={resultPolicy}
                   tie={specRunConfig?.tie ?? tie}
-                  tasks={taskMetricsList}
-                  onCompare={openPolicyCompare}
+                  describeText={describeText}
+                  describeBusy={describeBusy}
+                  onRefreshDescription={() => void refreshDescription()}
+                  sweep={sweep}
+                  sweepBusy={sweepBusy}
+                  sweepProgress={sweepProgress}
+                  sweepBudget={{
+                    maxStates: sweepMaxStates,
+                    timeoutSecs: sweepTimeoutSecs,
+                  }}
+                  canSweep={
+                    Boolean(model || currentPath) && (!operationBusy || sweepBusy)
+                  }
+                  onRunSweep={() => void runSweep()}
+                  onAdoptPolicy={
+                    model
+                      ? (polId) => {
+                          dispatchModel({
+                            type: "update_system",
+                            patch: { policy: polId },
+                          });
+                          setPolicyOverride("");
+                          setStatus({
+                            text: `Policy -> ${polId}`,
+                            tone: "good",
+                          });
+                        }
+                      : undefined
+                  }
                 />
-              )
-            ) : doc ? (
-              <CodeStage doc={doc} stageKey={`${workflow}-${activeStage}`} />
-            ) : (
-              <div className="wb-empty" role="status">
-                {busy ? <RefreshCw size={24} className="spin" /> : <Network size={24} />}
-                <h2>
-                  {busy
-                    ? isBinary
-                      ? "Inspecting firmware"
-                      : "Verifying model"
-                    : isBinary
-                      ? "Firmware data unavailable"
-                      : "Ready to verify"}
-                </h2>
-                <p>
-                  {busy
-                    ? isBinary
-                      ? "Recovering the ELF layout and program control flow."
-                      : "Exploring reachable state classes."
-                    : isBinary
-                      ? "Run timing analysis or open an ELF file from the File menu."
-                      : "Click Run verification in the top bar to compute WCRT and deadlock outcomes."}
-                </p>
-                {!busy && !isBinary && model && activeStage !== "tasks" && (
-                  <button className="wb-button" onClick={() => setActiveStage("tasks")}>
-                    Back to Task Table <ArrowRight size={15} />
-                  </button>
-                )}
-              </div>
-            )}
+              ) : activeStage === "dag" && !isBinary && analysis ? (
+                <div className="wb-document">
+                  {analysis.result.tdg_mermaid && (
+                    <details className="wb-panel wb-disclosure" open>
+                      <summary>TDG Mermaid Flowchart</summary>
+                      <Mermaid chart={analysis.result.tdg_mermaid} />
+                    </details>
+                  )}
+                  <CodeStage doc={doc} stageKey={`${workflow}-${activeStage}`} />
+                </div>
+              ) : activeStage === "replay" &&
+                !isBinary &&
+                analysis &&
+                (analysis.result.scg.valid ||
+                  collectReplayWitnesses(analysis).length > 0) ? (
+                compareMode ? (
+                  <ReplayCompare
+                    lanes={compareLanes}
+                    busy={compareBusy}
+                    progress={compareProgress}
+                    selected={compareSelected}
+                    onToggle={toggleComparePolicy}
+                    onRun={() => {
+                      if (!operationBusy) void runPolicyComparison();
+                    }}
+                    onClose={() => setCompareMode(false)}
+                    maxStates={Math.min(budget.maxStates, 5_000)}
+                    timeoutSecs={Math.min(budget.timeoutSecs || 20, 20)}
+                    tie={tie}
+                    modelLabel={displayName}
+                  />
+                ) : (
+                  <ScgReplay
+                    scg={analysis.result.scg}
+                    trace={analysis.deadlock_trace}
+                    witnesses={collectReplayWitnesses(analysis)}
+                    initialWitnessId={selectedWitnessId}
+                    modelLabel={displayName}
+                    policy={resultPolicy.label}
+                    tie={specRunConfig?.tie ?? tie}
+                    tasks={taskMetricsList}
+                    onCompare={openPolicyCompare}
+                  />
+                )
+              ) : doc ? (
+                <CodeStage doc={doc} stageKey={`${workflow}-${activeStage}`} />
+              ) : (
+                <div className="wb-empty" role="status">
+                  {busy ? (
+                    <RefreshCw size={24} className="spin" />
+                  ) : (
+                    <Network size={24} />
+                  )}
+                  <h2>
+                    {busy
+                      ? m.toolbar.analyzing
+                      : isBinary
+                        ? m.elf.timingNoModelBannerTitle
+                        : m.toolbar.runVerification}
+                  </h2>
+                  <p>
+                    {isBinary
+                      ? m.elf.quickSetupDesc
+                      : m.stages.configurationPtpn.subtitle}
+                  </p>
+                  {!busy && !isBinary && canRun && (
+                    <button
+                      type="button"
+                      className="wb-button wb-primary"
+                      onClick={() => void runVerification()}
+                    >
+                      <Play size={15} /> {m.toolbar.runVerification}
+                    </button>
+                  )}
+                  {!busy && isBinary && (
+                    <button
+                      type="button"
+                      className="wb-button wb-primary"
+                      onClick={() => setActiveStage("configuration")}
+                    >
+                      {m.elf.overviewCards.noTimingModelAction}{" "}
+                      <ArrowRight size={15} />
+                    </button>
+                  )}
+                </div>
+              )}
+            </Suspense>
 
             {!isBinary &&
               model &&
@@ -2918,59 +2907,64 @@ export default function App() {
       </main>
 
       {showTaskInspector && model && (
-        <TaskInspector
-          model={model}
-          activePolicy={effectivePolicy}
-          task={selectedTask}
-          selectedEdge={selectedEdge}
-          diagnostics={diagnostics}
-          computedPriority={selectedTask ? computedPriorities[selectedTask.id] : undefined}
-          runMetric={selectedTask ? runMetricsMap[selectedTask.id] : undefined}
-          disabled={operationBusy}
-          onUpdateTask={(id, updater) =>
-            dispatchModel({ type: "update_task", taskId: id, updater })
-          }
-          onRenameTask={(oldId, newId) => {
-            dispatchModel({ type: "rename_task", oldId, newId });
-            setSelectedTaskId(newId);
-          }}
-          onDeleteTask={(id) => {
-            dispatchModel({ type: "delete_tasks", taskIds: [id] });
-            if (selectedTaskId === id) setSelectedTaskId(null);
-          }}
-          onUpsertLock={(id) =>
-            dispatchModel({
-              type: "upsert_lock",
-              lock: { id, kind: id.startsWith("spin") ? "spin" : "mutex" },
-            })
-          }
-          onUpdateEdge={(edgeId, patch) =>
-            dispatchModel({ type: "update_edge", edgeId, patch })
-          }
-          onDeleteEdge={(edgeId) => {
-            dispatchModel({ type: "delete_edge", edgeId });
-            if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
-          }}
-          onJumpToElfCfg={
-            binary
-              ? (selector) => {
-                  setWorkflow("binary");
-                  setActiveStage("cfg");
-                  void loadFunctionCfg(selector);
-                }
-              : undefined
-          }
-        />
+        <Suspense fallback={null}>
+          <TaskInspector
+            model={model}
+            activePolicy={effectivePolicy}
+            task={selectedTask}
+            selectedEdge={selectedEdge}
+            diagnostics={diagnostics}
+            computedPriority={
+              selectedTask ? computedPriorities[selectedTask.id] : undefined
+            }
+            runMetric={selectedTask ? runMetricsMap[selectedTask.id] : undefined}
+            disabled={operationBusy}
+            onUpdateTask={(id, updater) =>
+              dispatchModel({ type: "update_task", taskId: id, updater })
+            }
+            onRenameTask={(oldId, newId) => {
+              dispatchModel({ type: "rename_task", oldId, newId });
+              setSelectedTaskId(newId);
+            }}
+            onDeleteTask={(id) => {
+              dispatchModel({ type: "delete_tasks", taskIds: [id] });
+              if (selectedTaskId === id) setSelectedTaskId(null);
+            }}
+            onUpsertLock={(id) =>
+              dispatchModel({
+                type: "upsert_lock",
+                lock: { id, kind: id.startsWith("spin") ? "spin" : "mutex" },
+              })
+            }
+            onUpdateEdge={(edgeId, patch) =>
+              dispatchModel({ type: "update_edge", edgeId, patch })
+            }
+            onDeleteEdge={(edgeId) => {
+              dispatchModel({ type: "delete_edge", edgeId });
+              if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
+            }}
+            onJumpToElfCfg={
+              binary
+                ? (selector) => {
+                    setWorkflow("binary");
+                    setActiveStage("cfg");
+                    void loadFunctionCfg(selector);
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
       )}
 
       {showOutput && (
-        <section className="wb-output" aria-label="Run output">
+        <section className="wb-output" aria-label={m.common.runOutput}>
           <div className="wb-panel-heading">
-            <h2>Run output</h2>
+            <h2>{m.common.runOutput}</h2>
             <button
+              type="button"
               className="wb-button wb-icon"
               onClick={() => setShowOutput(false)}
-              aria-label="Close output"
+              aria-label={m.common.close}
             >
               <X size={17} />
             </button>
@@ -3005,70 +2999,63 @@ export default function App() {
         {!isBinary && model && (
           <span className="wb-muted">
             {model.tasks.length} tasks | {model.cores} cores | unit: {model.timeUnit}
-            {diagnostics.length > 0 ? ` | ${diagnostics.length} check item(s)` : ""}
-            {modelChangedSinceRun ? " | results from older model" : ""}
+            {diagnostics.length > 0 ? ` | ${diagnostics.length} check(s)` : ""}
+          </span>
+        )}
+        {isBinary && binary && (
+          <span className="wb-muted mono">
+            {binary.functions} fn | {binary.blocks} blocks | {binary.roots.length} roots
+            {activeElfCpuLabel ? ` | ${activeElfCpuLabel}` : ""}
           </span>
         )}
         {busy && <span className="wb-muted">{(liveElapsed / 1000).toFixed(1)} s</span>}
         <button
+          type="button"
           className="wb-button wb-quiet"
           onClick={() => setShowOutput((previous) => !previous)}
           aria-expanded={showOutput}
         >
-          <Terminal size={15} /> Run output
+          <Terminal size={15} /> {m.common.runOutput}
         </button>
       </footer>
 
-      {preview && (
-        <GraphPreview
-          graph={preview.graph}
-          title={preview.title}
-          footer={preview.footer}
-          onClose={() => setPreview(null)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {preview && (
+          <GraphPreview
+            graph={preview.graph}
+            title={preview.title}
+            footer={preview.footer}
+            onClose={() => setPreview(null)}
+          />
+        )}
 
-      {imagePreview && (
-        <SvgPreview
-          svg={imagePreview.svg}
-          title={imagePreview.title}
-          footer={imagePreview.footer}
-          onClose={() => setImagePreview(null)}
-        />
-      )}
+        {imagePreview && (
+          <SvgPreview
+            svg={imagePreview.svg}
+            title={imagePreview.title}
+            footer={imagePreview.footer}
+            onClose={() => setImagePreview(null)}
+          />
+        )}
 
-      {mermaidPreview && (
-        <div className="mermaid-overlay" onClick={() => setMermaidPreview(null)}>
-          <div className="mermaid-dialog" onClick={(event) => event.stopPropagation()}>
-            <header className="mermaid-head">
-              <div>
-                <div className="sem-eyebrow">PREVIEW | MERMAID</div>
-                <h3>{mermaidPreview.title}</h3>
-              </div>
-              <button className="btn small" onClick={() => setMermaidPreview(null)}>
-                CLOSE
-              </button>
-            </header>
-            <div className="mermaid-body">
-              <Mermaid chart={mermaidPreview.chart} />
-            </div>
-            <footer className="mermaid-foot">{mermaidPreview.footer}</footer>
-          </div>
-        </div>
-      )}
+        {compareOpen && snapshots.length >= 2 && (
+          <RunCompare
+            a={snapshots[snapshots.length - 2]}
+            b={snapshots[snapshots.length - 1]}
+            onClose={() => setCompareOpen(false)}
+          />
+        )}
 
-      {compareOpen && snapshots.length >= 2 && (
-        <RunCompare
-          a={snapshots[snapshots.length - 2]}
-          b={snapshots[snapshots.length - 1]}
-          onClose={() => setCompareOpen(false)}
-        />
-      )}
-
-      {guideOpen && <WorkflowGuide onClose={() => setGuideOpen(false)} />}
+        {guideOpen && <WorkflowGuide onClose={() => setGuideOpen(false)} />}
+      </Suspense>
 
       {error && (
-        <button className="toast" role="alert" onClick={() => setError(null)}>
+        <button
+          type="button"
+          className="toast"
+          role="alert"
+          onClick={() => setError(null)}
+        >
           {error}
         </button>
       )}

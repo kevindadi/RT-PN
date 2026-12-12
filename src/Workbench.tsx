@@ -1,13 +1,15 @@
 import type { ReactNode } from "react";
 import {
+  AlertTriangle,
   ArrowRight,
   Binary,
-  CircuitBoard,
+  CheckCircle2,
   ClipboardCheck,
   Cpu,
   FileCode2,
   FolderOpen,
   GitBranch,
+  Globe,
   Layers,
   Network,
   Plus,
@@ -16,6 +18,7 @@ import {
   Workflow as WorkflowIcon,
 } from "lucide-react";
 
+import { useI18n } from "./i18n/context";
 import type { Stage } from "./types";
 
 export function WorkbenchBrand() {
@@ -26,6 +29,24 @@ export function WorkbenchBrand() {
       </span>
       <span>RT-PN</span>
     </span>
+  );
+}
+
+export function WorkbenchLanguageToggle() {
+  const { locale, toggleLocale, m } = useI18n();
+  return (
+    <button
+      type="button"
+      className="wb-button wb-quiet wb-lang-toggle"
+      onClick={toggleLocale}
+      aria-label={m.common.langSwitchLabel}
+      title={m.common.langSwitchLabel}
+    >
+      <Globe size={14} aria-hidden="true" />
+      <span className={locale === "zh" ? "wb-lang-active" : "wb-lang-dim"}>{m.common.langZh}</span>
+      <span className="wb-lang-sep">/</span>
+      <span className={locale === "en" ? "wb-lang-active" : "wb-lang-dim"}>{m.common.langEn}</span>
+    </button>
   );
 }
 
@@ -44,96 +65,88 @@ export function WorkbenchHome({
   onFirmwareExample: () => void;
   children?: ReactNode;
 }) {
+  const { m } = useI18n();
   return (
     <main className="workbench-home-content">
       <div className="workbench-home-intro">
-        <h1>
-          Real-time systems
-          <br />
-          workbench
-        </h1>
-        <p>
-          Configure task models interactively or lift compiled ELF timing into Priority Timed Petri Net verification.
-        </p>
+        <h1>{m.home.heroTitle}</h1>
+        <p>{m.home.heroSubtitle}</p>
       </div>
       <div className="workflow-options">
         <section className="workflow-option workflow-option-model">
-          <ol className="workflow-diagram" aria-label="Model, Petri net, then verification">
+          <ol className="workflow-diagram" aria-label={m.home.ptpnTitle}>
             <li>
               <span>
-                <FileCode2 size={21} />
+                <FileCode2 size={20} />
               </span>
-              <b>Task model</b>
+              <b>{m.home.ptpnStep1}</b>
             </li>
             <li>
               <span>
-                <Network size={21} />
+                <SlidersHorizontal size={20} />
               </span>
-              <b>Petri net</b>
+              <b>{m.home.ptpnStep2}</b>
             </li>
             <li>
               <span>
-                <ClipboardCheck size={21} />
+                <ClipboardCheck size={20} />
               </span>
-              <b>Verification</b>
+              <b>{m.home.ptpnStep3}</b>
             </li>
           </ol>
           <div className="workflow-option-content">
             <div>
-              <h2>Scheduling verification</h2>
-              <p>
-                Configure cores, priorities, periods, locks, and dependencies in the task table or import RTSL, DOT, and TDG JSON.
-              </p>
+              <h2>{m.home.ptpnTitle}</h2>
+              <p>{m.home.ptpnDesc}</p>
             </div>
             <div className="workflow-option-actions">
               <button className="wb-button wb-primary" onClick={onOpenModel}>
-                <FolderOpen size={16} /> Open model
+                <FolderOpen size={16} /> {m.home.openModel}
               </button>
               {onNewModel && (
                 <button className="wb-button" onClick={onNewModel}>
-                  <Plus size={15} /> New model
+                  <Plus size={15} /> {m.home.newModel}
                 </button>
               )}
               <button className="wb-button wb-quiet" onClick={onModelExample}>
-                Try model example <ArrowRight size={15} />
+                {m.home.tryModelExample} <ArrowRight size={15} />
               </button>
             </div>
           </div>
         </section>
+
         <section className="workflow-option workflow-option-firmware">
-          <ol className="workflow-diagram" aria-label="ELF image, control flow, then timing">
+          <ol className="workflow-diagram" aria-label={m.home.elfTitle}>
             <li>
               <span>
-                <Binary size={21} />
+                <Cpu size={20} />
               </span>
-              <b>ELF image</b>
+              <b>{m.home.elfStep1}</b>
             </li>
             <li>
               <span>
-                <GitBranch size={21} />
+                <GitBranch size={20} />
               </span>
-              <b>Local BCET/WCET</b>
+              <b>{m.home.elfStep2}</b>
             </li>
             <li>
               <span>
-                <Cpu size={21} />
+                <Layers size={20} />
               </span>
-              <b>Task bridge</b>
+              <b>{m.home.elfStep3}</b>
             </li>
           </ol>
           <div className="workflow-option-content">
             <div>
-              <h2>Firmware timing &amp; bridge</h2>
-              <p>
-                Extract CFG, caches, pipeline, and loop-bounded WCET from an ELF binary, then promote roots into a PTPN task model.
-              </p>
+              <h2>{m.home.elfTitle}</h2>
+              <p>{m.home.elfDesc}</p>
             </div>
             <div className="workflow-option-actions">
               <button className="wb-button wb-primary" onClick={onOpenFirmware}>
-                <FolderOpen size={16} /> Open ELF
+                <FolderOpen size={16} /> {m.home.openElf}
               </button>
               <button className="wb-button wb-quiet" onClick={onFirmwareExample}>
-                Try firmware example <ArrowRight size={15} />
+                {m.home.tryElfExample} <ArrowRight size={15} />
               </button>
             </div>
           </div>
@@ -144,22 +157,28 @@ export function WorkbenchHome({
   );
 }
 
-const MODEL_SECTIONS = [
-  { label: "Model", icon: FileCode2, stages: ["tasks", "dependencies", "resources", "source", "dag"] },
-  { label: "Run Limits", icon: SlidersHorizontal, stages: ["configuration"] },
-  { label: "Results", icon: ClipboardCheck, stages: ["results", "timeline", "report"] },
-  { label: "Evidence", icon: Route, stages: ["replay", "ptpn", "state", "semantics"] },
-] as const satisfies ReadonlyArray<{ label: string; icon: typeof FileCode2; stages: readonly Stage[] }>;
+export interface PipelineSectionDef {
+  id: "modeling" | "solver" | "results" | "evidence" | "hardware" | "code" | "timing" | "bridge";
+  stepNumber: number;
+  icon: typeof FileCode2;
+  stages: readonly Stage[];
+}
 
-const FIRMWARE_SECTIONS = [
-  { label: "Firmware", icon: CircuitBoard, stages: ["overview", "elf", "functions"] },
-  { label: "Hardware", icon: SlidersHorizontal, stages: ["configuration"] },
-  { label: "Timing", icon: ClipboardCheck, stages: ["analysis"] },
-  { label: "Evidence", icon: Route, stages: ["cfg"] },
-  { label: "Task Bridge", icon: Layers, stages: ["mapping"] },
-] as const satisfies ReadonlyArray<{ label: string; icon: typeof FileCode2; stages: readonly Stage[] }>;
+export const MODEL_SECTIONS: ReadonlyArray<PipelineSectionDef> = [
+  { id: "modeling", stepNumber: 1, icon: FileCode2, stages: ["tasks", "dependencies", "resources", "source"] },
+  { id: "solver", stepNumber: 2, icon: SlidersHorizontal, stages: ["configuration"] },
+  { id: "results", stepNumber: 3, icon: ClipboardCheck, stages: ["results", "timeline", "semantics"] },
+  { id: "evidence", stepNumber: 4, icon: Route, stages: ["replay", "ptpn", "state", "dag", "report"] },
+];
 
-export function workspaceSections(binary: boolean) {
+export const FIRMWARE_SECTIONS: ReadonlyArray<PipelineSectionDef> = [
+  { id: "hardware", stepNumber: 1, icon: SlidersHorizontal, stages: ["configuration"] },
+  { id: "code", stepNumber: 2, icon: GitBranch, stages: ["overview", "functions", "cfg", "elf"] },
+  { id: "timing", stepNumber: 3, icon: ClipboardCheck, stages: ["analysis"] },
+  { id: "bridge", stepNumber: 4, icon: Layers, stages: ["mapping"] },
+];
+
+export function workspaceSections(binary: boolean): ReadonlyArray<PipelineSectionDef> {
   return binary ? FIRMWARE_SECTIONS : MODEL_SECTIONS;
 }
 
@@ -169,8 +188,13 @@ export interface NavCounts {
   locks?: number;
   cores?: number;
   issues?: number;
+  blockingErrors?: number;
   runs?: number;
   hasFirmware?: boolean;
+  hasResults?: boolean;
+  elfCpuLabel?: string;
+  elfFunctions?: number;
+  elfWcetRoots?: number;
 }
 
 export function WorkbenchNavigation({
@@ -188,96 +212,147 @@ export function WorkbenchNavigation({
   onSwitchToFirmware?: () => void;
   onSwitchToModel?: () => void;
 }) {
+  const { m } = useI18n();
   const sections = workspaceSections(binary);
+
+  const sectionMeta = (sec: PipelineSectionDef): { title: string; hint: string; badge?: ReactNode } => {
+    if (binary) {
+      switch (sec.id) {
+        case "hardware": {
+          const cpu = counts?.elfCpuLabel;
+          return {
+            title: m.nav.elfSteps.hardware.title,
+            hint: m.nav.elfSteps.hardware.hint,
+            badge: cpu ? (
+              <span className="wb-step-badge wb-step-badge-ok">{cpu}</span>
+            ) : (
+              <span className="wb-step-badge wb-step-badge-warn">
+                <AlertTriangle size={11} /> {m.nav.badgePickCpu}
+              </span>
+            ),
+          };
+        }
+        case "code":
+          return {
+            title: m.nav.elfSteps.code.title,
+            hint: m.nav.elfSteps.code.hint,
+            badge:
+              (counts?.elfFunctions ?? 0) > 0 ? (
+                <span className="wb-step-badge">
+                  {counts?.elfFunctions} {m.nav.badgeFunctions}
+                </span>
+              ) : undefined,
+          };
+        case "timing":
+          return {
+            title: m.nav.elfSteps.timing.title,
+            hint: m.nav.elfSteps.timing.hint,
+            badge:
+              (counts?.elfWcetRoots ?? 0) > 0 ? (
+                <span className="wb-step-badge wb-step-badge-ok">
+                  <CheckCircle2 size={11} /> {counts?.elfWcetRoots} {m.nav.badgeRoots}
+                </span>
+              ) : undefined,
+          };
+        default:
+          return {
+            title: m.nav.elfSteps.bridge.title,
+            hint: m.nav.elfSteps.bridge.hint,
+          };
+      }
+    }
+
+    switch (sec.id) {
+      case "modeling": {
+        const errs = counts?.blockingErrors ?? 0;
+        const tCount = counts?.tasks ?? 0;
+        return {
+          title: m.nav.ptpnSteps.modeling.title,
+          hint: m.nav.ptpnSteps.modeling.hint,
+          badge:
+            errs > 0 ? (
+              <span className="wb-step-badge wb-step-badge-err">
+                <AlertTriangle size={11} /> {errs}
+              </span>
+            ) : tCount > 0 ? (
+              <span className="wb-step-badge">
+                {tCount}T / {counts?.cores ?? 1}C
+              </span>
+            ) : undefined,
+        };
+      }
+      case "solver":
+        return {
+          title: m.nav.ptpnSteps.solver.title,
+          hint: m.nav.ptpnSteps.solver.hint,
+        };
+      case "results":
+        return {
+          title: m.nav.ptpnSteps.results.title,
+          hint: m.nav.ptpnSteps.results.hint,
+          badge: counts?.hasResults ? (
+            <span className="wb-step-badge wb-step-badge-ok">
+              <CheckCircle2 size={11} /> {m.nav.badgeReady}
+            </span>
+          ) : undefined,
+        };
+      default:
+        return {
+          title: m.nav.ptpnSteps.evidence.title,
+          hint: m.nav.ptpnSteps.evidence.hint,
+        };
+    }
+  };
+
   return (
     <nav aria-label="Analysis workspace" className="workbench-navigation">
       <div className="workbench-nav-title">
-        {binary ? "Firmware timing" : "Scheduling verification"}
+        {binary ? m.nav.firmwareWorkspaceTitle : m.nav.ptpnWorkspaceTitle}
       </div>
-      {sections.map(({ label, icon: Icon, stages }) => {
-        const active = (stages as readonly Stage[]).includes(activeStage);
-        return (
-          <button
-            key={label}
-            aria-current={active ? "page" : undefined}
-            onClick={() => {
-              if (!active) onStageChange(stages[0]);
-            }}
-          >
-            <Icon size={17} aria-hidden="true" />
-            <span>{label}</span>
-          </button>
-        );
-      })}
 
-      {!binary && counts && (
-        <div className="tm-nav-tree" aria-label="Model objects">
-          <div className="workbench-nav-title" style={{ marginTop: 12 }}>
-            Model objects
-          </div>
-          <button
-            type="button"
-            className="tm-nav-sub"
-            aria-current={activeStage === "tasks" ? "page" : undefined}
-            onClick={() => onStageChange("tasks")}
-          >
-            <span>Tasks</span>
-            <small className="mono">{counts.tasks ?? 0}</small>
-          </button>
-          <button
-            type="button"
-            className="tm-nav-sub"
-            aria-current={activeStage === "dependencies" ? "page" : undefined}
-            onClick={() => onStageChange("dependencies")}
-          >
-            <span>Dependencies</span>
-            <small className="mono">{counts.edges ?? 0}</small>
-          </button>
-          <button
-            type="button"
-            className="tm-nav-sub"
-            aria-current={activeStage === "resources" ? "page" : undefined}
-            onClick={() => onStageChange("resources")}
-          >
-            <span>Cores &amp; Locks</span>
-            <small className="mono">
-              {counts.cores ?? 1}c / {counts.locks ?? 0}l
-            </small>
-          </button>
-          <button
-            type="button"
-            className="tm-nav-sub"
-            aria-current={activeStage === "source" ? "page" : undefined}
-            onClick={() => onStageChange("source")}
-          >
-            <span>Source I/O</span>
-            <small className="mono">DSL</small>
-          </button>
-          {(counts.runs ?? 0) > 0 && (
+      <div className="wb-pipeline-steps">
+        {sections.map((sec) => {
+          const Icon = sec.icon;
+          const active = (sec.stages as readonly Stage[]).includes(activeStage);
+          const meta = sectionMeta(sec);
+          return (
             <button
+              key={sec.id}
               type="button"
-              className="tm-nav-sub"
-              aria-current={activeStage === "results" ? "page" : undefined}
-              onClick={() => onStageChange("results")}
+              className={`wb-pipeline-step ${active ? "is-active" : ""}`}
+              aria-current={active ? "page" : undefined}
+              onClick={() => {
+                if (!active) onStageChange(sec.stages[0]);
+              }}
             >
-              <span>Runs</span>
-              <small className="mono">#{counts.runs}</small>
+              <div className="wb-pipeline-step-top">
+                <span className="wb-pipeline-step-icon">
+                  <Icon size={16} aria-hidden="true" />
+                </span>
+                <span className="wb-pipeline-step-title">{meta.title}</span>
+              </div>
+              <div className="wb-pipeline-step-hint">{meta.hint}</div>
+              {meta.badge && <div className="wb-pipeline-step-badges">{meta.badge}</div>}
             </button>
-          )}
-        </div>
-      )}
+          );
+        })}
+      </div>
 
       {!binary && counts?.hasFirmware && onSwitchToFirmware && (
         <div className="tm-nav-bridge">
-          <button type="button" className="wb-button wb-quiet tm-mini-btn" onClick={onSwitchToFirmware}>
-            <Binary size={14} /> Linked ELF workspace
+          <button type="button" className="wb-button tm-bridge-switch-btn" onClick={onSwitchToFirmware}>
+            <Binary size={15} />
+            <span>{m.nav.switchToLinkedElf}</span>
           </button>
         </div>
       )}
       {binary && (counts?.tasks ?? 0) > 0 && onSwitchToModel && (
         <div className="tm-nav-bridge">
-          <button type="button" className="wb-button wb-quiet tm-mini-btn" onClick={onSwitchToModel}>
-            <Network size={14} /> Open promoted task model ({counts?.tasks})
+          <button type="button" className="wb-button tm-bridge-switch-btn" onClick={onSwitchToModel}>
+            <Network size={15} />
+            <span>
+              {m.nav.switchToPromotedModel} ({counts?.tasks})
+            </span>
           </button>
         </div>
       )}
