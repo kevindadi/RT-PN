@@ -222,6 +222,14 @@ pub struct TriageDocument {
     pub notes: HashMap<usize, String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TriageSession {
+    pub version: u32,
+    pub source_name: String,
+    pub marks: HashMap<usize, ReviewMark>,
+    pub notes: HashMap<usize, String>,
+}
+
 impl TriageDocument {
     pub fn from_text(source_name: impl Into<String>, source_path: Option<PathBuf>, text: String) -> Self {
         let raw: Arc<str> = Arc::from(text);
@@ -388,6 +396,112 @@ impl TriageDocument {
             }
         }
         (reviewed, flagged, bookmarked)
+    }
+
+    /// Returns `(warn_and_error_total, warn_and_error_triaged)`.
+    pub fn alert_triage_progress(&self) -> (usize, usize) {
+        let mut total = 0usize;
+        let mut done = 0usize;
+        for (idx, line) in self.lines.iter().enumerate() {
+            if line.severity >= LineSeverity::Warn {
+                total += 1;
+                if self.marks.contains_key(&idx) {
+                    done += 1;
+                }
+            }
+        }
+        (total, done)
+    }
+
+    pub fn to_session_json(&self) -> Result<String, String> {
+        let session = TriageSession {
+            version: 1,
+            source_name: self.source_name.clone(),
+            marks: self.marks.clone(),
+            notes: self.notes.clone(),
+        };
+        serde_json::to_string_pretty(&session).map_err(|e| format!("cannot serialize session: {e}"))
+    }
+
+    pub fn apply_session_json(&mut self, json_text: &str) -> Result<usize, String> {
+        let session: TriageSession =
+            serde_json::from_str(json_text).map_err(|e| format!("invalid triage session: {e}"))?;
+        let mut applied = 0usize;
+        for (line_idx, mark) in session.marks {
+            if line_idx < self.lines.len() {
+                self.marks.insert(line_idx, mark);
+                applied += 1;
+            }
+        }
+        for (line_idx, note) in session.notes {
+            if line_idx < self.lines.len() && !note.trim().is_empty() {
+                self.notes.insert(line_idx, note);
+            }
+        }
+        Ok(applied)
+    }
+
+    /// Compute a compact categorized diff report comparing a baseline text document
+    /// against `self`, focused on changed/added/removed lines across all sections.
+    pub fn build_diff_report(&self, baseline: &TriageDocument) -> String {
+        use std::collections::HashSet;
+        let base_set: HashSet<&str> = (0..baseline.line_count())
+            .map(|i| baseline.line_text(i).trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let curr_set: HashSet<&str> = (0..self.line_count())
+            .map(|i| self.line_text(i).trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let mut added = Vec::new();
+        for i in 0..self.line_count() {
+            let line = self.line_text(i);
+            let t = line.trim();
+            if !t.is_empty() && !base_set.contains(t) {
+                added.push((self.lines[i].line_no, line));
+            }
+        }
+        let mut removed = Vec::new();
+        for i in 0..baseline.line_count() {
+            let line = baseline.line_text(i);
+            let t = line.trim();
+            if !t.is_empty() && !curr_set.contains(t) {
+                removed.push((baseline.lines[i].line_no, line));
+            }
+        }
+
+        let mut out = String::new();
+        out.push_str("# REPORT DIFF SUMMARY\n\n");
+        out.push_str(&format!(
+            "baseline         {} ({} lines, {} warn, {} err)\n",
+            baseline.source_name,
+            baseline.line_count(),
+            baseline.severity_counts[LineSeverity::Warn as usize],
+            baseline.severity_counts[LineSeverity::Error as usize]
+        ));
+        out.push_str(&format!(
+            "current          {} ({} lines, {} warn, {} err)\n",
+            self.source_name,
+            self.line_count(),
+            self.severity_counts[LineSeverity::Warn as usize],
+            self.severity_counts[LineSeverity::Error as usize]
+        ));
+        out.push_str(&format!(
+            "delta            +{} added lines, -{} removed lines\n\n",
+            added.len(),
+            removed.len()
+        ));
+
+        out.push_str("## ADDED / CHANGED IN CURRENT\n");
+        for (ln, text) in added.iter().take(20_000) {
+            out.push_str(&format!("+ L{ln:<6} {text}\n"));
+        }
+        out.push_str("\n## REMOVED FROM BASELINE\n");
+        for (ln, text) in removed.iter().take(20_000) {
+            out.push_str(&format!("- L{ln:<6} {text}\n"));
+        }
+        out
     }
 
     /// Filter lines with O(N) cache-friendly scan. Returns matching 0-based line indices.
