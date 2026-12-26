@@ -3,11 +3,59 @@
 Native desktop workbench for the **Priority Timed Petri Net (PTPN)** analyzer.
 
 RT-PN is the Rust desktop front-end of
-[PrioritizedTPN](https://github.com/kevindadi/PrioritizedTPN). The analyzer,
-lowering and scheduling analysis stay in the original C++17 CLI; RT-PN owns the
-desktop workflow, text-first presentation and explicit graph previews.
+[PrioritizedTPN](https://github.com/kevindadi/PrioritizedTPN) and
+`elf2tdg`. The analyzer, lowering and scheduling analysis stay in the original
+C++17 CLI (`ptpn`), and binary CFG/WCET extraction stays in `elf2tdg`; RT-PN
+owns the desktop workflow, high-speed categorized text triage, interactive
+P-TPN simulation and explicit graph views.
 
-Built with **Tauri 2 + React + TypeScript**:
+## Native GPUI Workbench (Primary Architecture)
+
+RT-PN now provides a native GPU-accelerated **Zed GPUI** desktop workbench
+(`crates/rt-pn-gpui`) backed by a shared pure-Rust domain crate
+(`crates/rt-pn-core`), while keeping the legacy **Tauri 2 + React + TypeScript**
+frontend (`src/` + `src-tauri/`) intact for parity during migration.
+
+- **Zero-WebView native GPU rendering** (`gpui-kit 1.1` / `gpui 0.3`): direct
+  virtualized rendering (`uniform_list`) for 50,000+ line text reports at 60 FPS
+  and GPU-painted vector Petri Net / SCG / WCRT canvases with ~100 MB footprint.
+- **Workspace 1 — Full-Speed Text Triage & ELF Analysis (`triage_view`)**:
+  - Zero-copy `Arc<str>` line/outline/category indexer for `elf2tdg --view cfg --format text`,
+    `ptpn` reports/logs, and arbitrary multi-ten-thousand-line `.txt` outputs.
+  - Keyboard-first review flow (`j`/`k`/`Up`/`Down`/`PgUp`/`PgDn`/`g`/`G`,
+    `n`/`N` next/prev warning, `e` error, `1` OK+advance, `2` Issue+advance,
+    `3` Pin, `h` fold instructions, `/` search, `c` copy) with inline notes,
+    alert triage progress counter, `.json` session save/restore, Markdown
+    triage export, and baseline report diffing.
+  - Direct ELF binary analysis with board-profile + IPET solver toggles and
+    one-click **Bridge to P-TPN Simulator** promotion (including ISR promotion
+    from vector tables).
+- **Workspace 2 — Interactive P-TPN Simulator & Model Studio (`ptpn_sim_view`)**:
+  - Dual-mode simulator: **Direct P-TPN Token-Game** (fixed-priority +
+    stopwatch suspension, interactive time elapse & undo/redo) and **Exact SCG
+    State-Class Replay** (branching, deadlock/WCRT witness autoplay, clickable
+    SCG nodes).
+  - Four sub-views: **Petri Net** (hybrid GPU Bézier canvas + node inspector +
+    live core Gantt), **SCG Graph** (interactive state-class canvas), **WCRT &
+    Sweep** (GPU-rendered `[BCRT, WCRT]` envelopes vs deadlines, `R = Q + C + S`
+    decomposition, chain `data_age`/`reaction_time` & FIFO channel metrics, and
+    parallel multi-policy sweep), and **Model Studio** (cores, priorities, WCET,
+    ISR flags, TDG JSON / RTSL export, Apply & Re-run).
+  - Supports the latest `prioritized-tpn` (`bfc3ba7`) extended TDG schema
+    (`cores`, counting `semaphores`, first-class `is_isr` / `irq_priority`,
+    `dataflow`/`channel` edges, `chains`, CRPD `preemption_cost`,
+    `overrun_policy`, `--export-report`).
+
+Quick start for the native GPUI workbench:
+
+```bash
+just gpui        # build/stage engines and launch the GPUI workbench (debug)
+just gpui-build  # build optimized release binary (target/release/rt-pn-gpui)
+just test-core   # run shared rt-pn-core unit tests (triage, simulator, schema, engines)
+```
+
+Legacy **Tauri 2 + React + TypeScript** frontend (`just dev` / `just build`)
+remains available alongside GPUI:
 
 - native window and file dialogs, Rust command boundary
 - CodeMirror 6 for dense text stages, line numbers, search and selection
@@ -278,6 +326,18 @@ same as `just doctor`.
 
 ## Keyboard
 
+### Native GPUI Workbench
+
+- **Text Triage**: `j`/`k` or `↑`/`↓` move cursor, `PgUp`/`PgDn`/`g`/`G` jump,
+  `n`/`N` next/prev warning or error, `e` next error, `1` mark OK & advance,
+  `2` mark Issue & advance, `3` pin/bookmark, `h` toggle instruction folding,
+  `/` focus search, `c` copy current line
+- **P-TPN Simulator**: `Space` play/pause, `←`/`→` undo/step, `1`–`9` fire
+  transition option, `r` reset, `t` toggle Token-Game / Exact SCG mode,
+  `g` toggle Petri Net / SCG Graph view, `f` fit canvas
+
+### Legacy Tauri Workbench
+
 - `Ctrl+F` / `Cmd+F` — search within the active text stage
 - `Esc` — close a graph preview
 - drag an `.rtsl`, `.json`, `.ptpn`, `.elf`, `.out` or `.axf` file onto the window
@@ -285,6 +345,23 @@ same as `just doctor`.
 ## Layout
 
 ```text
+Cargo.toml                root Rust workspace (rt-pn-core + rt-pn-gpui)
+crates/rt-pn-core/        shared pure-Rust domain kernel
+  src/triage.rs           zero-copy 50k+ line text indexer, filter, sessions, diff
+  src/simulator.rs        dual-mode P-TPN Token-Game + Exact SCG simulator
+  src/layout.rs           deterministic layered Petri Net / SCG 2D layout
+  src/system_model.rs     bidirectional TDG JSON (v2 + bfc3ba7) / RTSL / DOT model
+  src/cli.rs              ptpn discovery, analysis, static-report export, policy sweep
+  src/binary.rs           elf2tdg orchestration, text export, ELF -> SystemModel bridge
+  src/dot.rs              PTPN / state-class DOT parser
+  src/workbench.rs        text stage renderers
+crates/rt-pn-gpui/        native Zed GPUI desktop workbench
+  src/app.rs              root window, dual workspace switcher, ELF -> P-TPN bridge
+  src/triage_view.rs      virtualized high-speed text triage + ELF analysis workspace
+  src/ptpn_sim_view.rs    interactive P-TPN / SCG / Model Studio workspace
+  src/ptpn_metrics_panel.rs GPU WCRT envelope charts, R=Q+C+S bars, policy sweep
+  src/theme.rs            color tokens & bilingual labels
+  build.rs                16 MiB Windows main-thread stack reserve
 engines/prioritized-tpn/  C++ analyzer submodule (PTPN / WCRT / deadlock CLI)
 engines/elf2tdg/          Rust ELF -> CFG extractor submodule (still developing)
 examples/ptpn/            analyzer examples copied from the C++ CLI repository
@@ -295,23 +372,8 @@ scripts/                  build / stage / package / version scripts
 Justfile                  unified build entry
 build/                    generated engine build outputs (ignored)
 src-tauri/binaries/       generated Tauri sidecars (ignored)
-src/                 React workbench
-  App.tsx            workflow chooser, stages, inspector, run history
-  CodeStage.tsx      CodeMirror text surface
-  GraphPreview.tsx   React Flow preview
-  Semantics.tsx      scheduling-policy formal semantics (Mermaid)
-  Mermaid.tsx        lazy Mermaid renderer
-  Replay.tsx         state-class replay
-  ReplayCompare.tsx  policy-aware side-by-side replay
-  api.ts             Tauri commands and native dialogs
-src-tauri/src/       Rust backend
-  lib.rs             Tauri commands
-  cli.rs             ptpn discovery + export orchestration
-  model.rs           analysis result model
-  dot.rs             PTPN / state-class DOT parser
-  workbench.rs       text stage renderers
-  binary.rs          ELF / CFG workflow orchestration
-  graph.rs           serializable preview graph
+src/                      legacy React workbench (Tauri reference)
+src-tauri/src/            legacy Tauri command shell (re-exports rt-pn-core)
 ```
 
 The engine submodules remain the source of truth and are pinned by gitlink;

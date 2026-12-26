@@ -1,8 +1,9 @@
 # RT-PN unified build entry. Run `just` (or `just --list`) to see the recipes.
 #
-# The desktop app is Tauri 2 + React; the two analysis engines are git submodules
-# under engines/:
-#   engines/prioritized-tpn  C++17 / CMake / MinGW static  -> ptpn CLI
+# Primary desktop app: native Zed GPUI workbench (`crates/rt-pn-gpui` + `crates/rt-pn-core`).
+# Legacy reference app: Tauri 2 + React (`src/` + `src-tauri/`).
+# The two analysis engines are git submodules under engines/:
+#   engines/prioritized-tpn  C++17 / CMake / MSVC static  -> ptpn CLI
 #   engines/elf2tdg          Rust / cargo                 -> elf2tdg CLI
 #
 # Machine-local tool paths can be placed in .env.local (see .env.local.example).
@@ -71,8 +72,8 @@ dist: build
 versions:
     node scripts/versions.mjs
 
-# Engine tests, desktop backend tests, typecheck and the end-to-end smoke test.
-test: test-engines
+# Engine tests, shared Rust core tests, desktop backend tests, typecheck and e2e.
+test: test-engines test-core
     npm run typecheck
     node scripts/test-desktop.mjs
     node scripts/e2e.mjs
