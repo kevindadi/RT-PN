@@ -181,7 +181,9 @@ pub fn render_verdict_and_wcrt(
         .unwrap_or_else(|| "-".to_string());
 
     let kpis = div()
-        .flex()
+        .w_full()
+        .grid()
+        .grid_cols(5)
         .gap_3()
         .child(kpi_box(
             "Explored State Classes",
@@ -711,7 +713,9 @@ pub fn render_verdict_and_wcrt(
     div()
         .id("verdict-scroll")
         .size_full()
+        .min_w_0()
         .overflow_y_scroll()
+        .overflow_x_hidden()
         .p_4()
         .flex()
         .flex_col()
@@ -905,7 +909,9 @@ pub fn render_timing_windows(
     div()
         .id("timing-win-scroll")
         .size_full()
+        .min_w_0()
         .overflow_y_scroll()
+        .overflow_x_hidden()
         .p_4()
         .flex()
         .flex_col()
@@ -1078,7 +1084,9 @@ pub fn render_policy_benchmark_and_semantics(
     div()
         .id("bench-sem-scroll")
         .size_full()
+        .min_w_0()
         .overflow_y_scroll()
+        .overflow_x_hidden()
         .p_4()
         .flex()
         .flex_col()
@@ -1146,7 +1154,9 @@ pub fn render_policy_benchmark_and_semantics(
                 )
                 .child(
                     div()
-                        .flex()
+                        .w_full()
+                        .grid()
+                        .grid_cols(3)
                         .gap_3()
                         .child(sem_card("FIRING RULES", meta.firing_rule, theme::accent_cyan()))
                         .child(sem_card(
@@ -1238,7 +1248,7 @@ pub fn render_policy_benchmark_and_semantics(
 
 fn kpi_box(label: &str, value: String, color: Rgba) -> impl IntoElement {
     div()
-        .flex_1()
+        .min_w_0()
         .p_3()
         .rounded_lg()
         .bg(theme::bg_panel())
@@ -1269,7 +1279,7 @@ fn legend_item(label: &str, value: String, color: Rgba) -> impl IntoElement {
 
 fn sem_card(title: &str, body: &str, accent: Rgba) -> impl IntoElement {
     div()
-        .flex_1()
+        .min_w_0()
         .p_3()
         .rounded_md()
         .bg(theme::bg_elevated())

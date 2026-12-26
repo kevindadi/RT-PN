@@ -547,12 +547,14 @@ impl RtPnApp {
                     )
                     .child(
                         div()
-                            .flex()
+                            .w_full()
+                            .grid()
+                            .grid_cols(2)
                             .gap_4()
                             .text_xs()
                             .child(
                                 div()
-                                    .flex_1()
+                                    .min_w_0()
                                     .p_3()
                                     .rounded_md()
                                     .bg(theme::bg_elevated())
@@ -572,7 +574,7 @@ impl RtPnApp {
                             )
                             .child(
                                 div()
-                                    .flex_1()
+                                    .min_w_0()
                                     .p_3()
                                     .rounded_md()
                                     .bg(theme::bg_elevated())
@@ -638,11 +640,14 @@ impl Render for RtPnApp {
         let bin_dirty = self.binary.read(cx).config_dirty;
 
         let header = div()
+            .w_full()
+            .flex_shrink_0()
             .h(px(46.0))
             .px_3()
             .bg(theme::bg_topbar())
             .border_b_1()
             .border_color(theme::border_strong())
+            .overflow_hidden()
             .flex()
             .items_center()
             .justify_between()
@@ -1016,6 +1021,7 @@ impl Render for RtPnApp {
 
         div()
             .size_full()
+            .overflow_hidden()
             .relative()
             .bg(theme::bg_canvas())
             .flex()
@@ -1026,7 +1032,7 @@ impl Render for RtPnApp {
                 }
             }))
             .child(header)
-            .child(div().flex_1().min_h_0().child(workspace_body))
+            .child(div().flex_1().min_h_0().min_w_0().w_full().overflow_hidden().child(workspace_body))
             .child(footer)
             .when(self.show_guide, |d| d.child(self.render_guide_modal(cx)))
             .into_any_element()

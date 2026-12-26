@@ -764,7 +764,8 @@ impl Render for ReportInspectorView {
         }
 
         let left_panel = div()
-            .w(px(250.0))
+            .w(px(240.0))
+            .flex_shrink_0()
             .h_full()
             .bg(theme::bg_panel())
             .border_r_1()
@@ -1059,6 +1060,7 @@ impl Render for ReportInspectorView {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .size_full()
+            .overflow_hidden()
             .bg(theme::bg_canvas())
             .flex()
             .flex_col()

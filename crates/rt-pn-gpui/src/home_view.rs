@@ -167,14 +167,18 @@ impl Render for HomeView {
 
         // Top Bar
         let top_bar = div()
+            .w_full()
+            .flex_shrink_0()
             .h(px(48.0))
             .px_5()
             .bg(theme::bg_topbar())
             .border_b_1()
             .border_color(theme::border_strong())
+            .overflow_hidden()
             .flex()
             .items_center()
             .justify_between()
+            .gap_3()
             .child(
                 div()
                     .flex()
@@ -253,6 +257,8 @@ impl Render for HomeView {
         // Card 1: Scheduling Analysis (Design-First / PTPN)
         let sched_card = div()
             .flex_1()
+            .min_w_0()
+            .overflow_hidden()
             .p_5()
             .rounded_lg()
             .bg(theme::bg_panel())
@@ -264,6 +270,8 @@ impl Render for HomeView {
             .gap_4()
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -360,6 +368,8 @@ impl Render for HomeView {
         // Card 2: Binary Analysis (Code-First / ELF)
         let elf_card = div()
             .flex_1()
+            .min_w_0()
+            .overflow_hidden()
             .p_5()
             .rounded_lg()
             .bg(theme::bg_panel())
@@ -371,6 +381,8 @@ impl Render for HomeView {
             .gap_4()
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -620,14 +632,18 @@ impl Render for HomeView {
 
         // Engine Health Footer
         let mut engine_bar = div()
+            .w_full()
+            .flex_shrink_0()
             .h(px(34.0))
             .px_5()
             .bg(theme::bg_topbar())
             .border_t_1()
             .border_color(theme::border_subtle())
+            .overflow_hidden()
             .flex()
             .items_center()
             .justify_between()
+            .gap_3()
             .text_xs();
 
         let mut engine_pills = div().flex().items_center().gap_3();
@@ -687,6 +703,7 @@ impl Render for HomeView {
 
         div()
             .size_full()
+            .overflow_hidden()
             .bg(theme::bg_canvas())
             .flex()
             .flex_col()
@@ -695,41 +712,55 @@ impl Render for HomeView {
                 div()
                     .id("home-scroll")
                     .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .w_full()
                     .overflow_y_scroll()
-                    .px_8()
-                    .py_6()
-                    .flex()
-                    .flex_col()
-                    .gap_6()
+                    .overflow_x_hidden()
+                    .px_6()
+                    .py_5()
                     .child(
                         div()
+                            .w_full()
+                            .max_w(px(1200.0))
+                            .mx_auto()
                             .flex()
                             .flex_col()
-                            .gap_1p5()
+                            .gap_5()
                             .child(
                                 div()
-                                    .text_2xl()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(theme::text_primary())
-                                    .child("Real-Time Firmware Timing & Scheduling Workbench"),
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .text_xl()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(theme::text_primary())
+                                            .child("Real-Time Firmware Timing & Scheduling Workbench"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme::text_secondary())
+                                            .child(
+                                                "Choose a guided workflow below to begin. Both pipelines share a unified system model so firmware timing bounds flow directly into scheduling verification.",
+                                            ),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .text_sm()
-                                    .text_color(theme::text_secondary())
-                                    .child(
-                                        "Choose a guided workflow below to begin. Both pipelines share a unified system model so firmware timing bounds flow directly into scheduling verification.",
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_5()
-                            .child(sched_card)
-                            .child(elf_card),
-                    )
-                    .child(recent_section),
+                                    .w_full()
+                                    .grid()
+                                    .grid_cols(2)
+                                    .gap_4()
+                                    .child(sched_card)
+                                    .child(elf_card),
+                            )
+                            .child(recent_section),
+                    ),
             )
             .child(engine_bar)
     }
