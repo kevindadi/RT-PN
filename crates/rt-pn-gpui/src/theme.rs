@@ -1,11 +1,15 @@
-//! Shared precision-dark visual design tokens for RT-PN GPUI.
+//! Shared dark engineering visual tokens for RT-PN (strict English UI).
 
 use gpui_kit::{Hsla, Rgba, rgb, rgba};
-use rt_pn_core::triage::{LineSeverity, ReviewMark, TriageCategory};
+use rt_pn_core::triage::{ReviewMark, TriageCategory};
 
 // Surfaces
 pub fn bg_canvas() -> Rgba {
     rgb(0x0b1017)
+}
+
+pub fn bg_topbar() -> Rgba {
+    rgb(0x090d13)
 }
 
 pub fn bg_panel() -> Rgba {
@@ -91,6 +95,27 @@ pub fn tint_red() -> Rgba {
     rgba(0xf43f5e2c)
 }
 
+pub fn tint_violet() -> Rgba {
+    rgba(0xa78bfa24)
+}
+
+/// 8-color deterministic core palette matching the dependency graph & Gantt lanes.
+pub fn core_color(core: i64) -> Rgba {
+    if core < 0 {
+        return text_muted();
+    }
+    match (core as usize) % 8 {
+        0 => rgb(0x38bdf8), // cyan
+        1 => rgb(0x22c55e), // green
+        2 => rgb(0xf59e0b), // amber
+        3 => rgb(0xa78bfa), // violet
+        4 => rgb(0xf472b6), // pink
+        5 => rgb(0x2dd4bf), // teal
+        6 => rgb(0xfb923c), // orange
+        _ => rgb(0x60a5fa), // blue
+    }
+}
+
 pub fn category_color(cat: TriageCategory) -> Rgba {
     match cat {
         TriageCategory::HeaderOverview => accent_blue(),
@@ -106,15 +131,6 @@ pub fn category_color(cat: TriageCategory) -> Rgba {
     }
 }
 
-pub fn severity_color(sev: LineSeverity) -> Rgba {
-    match sev {
-        LineSeverity::Info => text_muted(),
-        LineSeverity::Ok => accent_green(),
-        LineSeverity::Warn => accent_amber(),
-        LineSeverity::Error => accent_red(),
-    }
-}
-
 pub fn mark_color(mark: ReviewMark) -> Rgba {
     match mark {
         ReviewMark::Reviewed => accent_green(),
@@ -123,20 +139,6 @@ pub fn mark_color(mark: ReviewMark) -> Rgba {
     }
 }
 
-pub fn core_color(core: i64) -> Hsla {
-    let palette = [
-        rgb(0x38bdf8),
-        rgb(0x2dd4bf),
-        rgb(0xa78bfa),
-        rgb(0xf472b6),
-        rgb(0xfbbf24),
-        rgb(0x4ade80),
-        rgb(0xfb7185),
-        rgb(0x60a5fa),
-    ];
-    if core < 0 {
-        rgb(0x64748b).into()
-    } else {
-        palette[(core as usize) % palette.len()].into()
-    }
+pub fn hsla_from(c: Rgba) -> Hsla {
+    c.into()
 }
