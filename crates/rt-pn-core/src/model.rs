@@ -71,6 +71,7 @@ pub struct AnalysisResult {
     pub net: PetriNet,
     pub scg: StateGraph,
     pub metrics: Value,
+    pub static_report: Value,
     pub tdg: Value,
     pub tdg_mermaid: String,
     pub workflow_label: String,

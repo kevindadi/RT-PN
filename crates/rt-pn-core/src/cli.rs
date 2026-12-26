@@ -150,6 +150,7 @@ pub fn run_analysis(
     let ptpn_path = run_dir.join(format!("{base}.ptpn.dot"));
     let scg_path = run_dir.join(format!("{base}.scg.dot"));
     let metrics_path = run_dir.join(format!("{base}.metrics.json"));
+    let report_path = run_dir.join(format!("{base}.report.json"));
     let wcet_path = run_dir.join(format!("{base}.wcet.json"));
     let mermaid_path = run_dir.join(format!("{base}.tdg.mmd"));
 
@@ -198,6 +199,8 @@ pub fn run_analysis(
         .arg(&scg_path)
         .arg("--export-metrics")
         .arg(&metrics_path)
+        .arg("--export-report")
+        .arg(&report_path)
         .arg("--export-wcet")
         .arg(&wcet_path)
         .arg("--max-states")
@@ -357,6 +360,11 @@ pub fn run_analysis(
             result.metrics = value;
         }
     }
+    if let Ok(text) = std::fs::read_to_string(&report_path) {
+        if let Ok(value) = serde_json::from_str(&text) {
+            result.static_report = value;
+        }
+    }
 
     result.tdg_mermaid = std::fs::read_to_string(&mermaid_path).unwrap_or_default();
     if let Some(tdg_val) = converted_tdg_json {
@@ -462,4 +470,82 @@ pub fn augmented_path(cli: &Path) -> std::ffi::OsString {
 
 pub fn resolve_cli() -> Option<PathBuf> {
     crate::engine::locate("ptpn", crate::engine::current_mode()).map(|binary| binary.path)
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct PolicySweepRow {
+    pub policy: String,
+    pub ok: bool,
+    pub partial: bool,
+    pub schedulable: Option<bool>,
+    pub states: usize,
+    pub deadlocks: usize,
+    pub max_wcrt: Option<f64>,
+    pub elapsed_ms: u128,
+    pub error: String,
+}
+
+/// Evaluate a model across multiple scheduling policies in parallel using bounded
+/// budgets so the UI can compare verdicts, max WCRT, deadlocks, and state counts.
+pub fn run_policy_sweep(
+    cli: &Path,
+    path: &Path,
+    policies: &[&str],
+    tie: &str,
+    max_states: u64,
+    timeout_secs: u64,
+) -> Vec<PolicySweepRow> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = policies
+            .iter()
+            .map(|&policy| {
+                let policy_str = policy.to_string();
+                let tie_str = tie.to_string();
+                scope.spawn(move || {
+                    let opts = RunOptions {
+                        max_states: max_states.min(8_000).max(200),
+                        timeout_secs: timeout_secs.min(20),
+                        max_memory_mb: 1024,
+                        policy: policy_str.clone(),
+                        tie: tie_str,
+                        ..Default::default()
+                    };
+                    let cancel = AtomicBool::new(false);
+                    let res = run_analysis(cli, path, &opts, &cancel, |_| {});
+                    let schedulable = res.metrics.get("schedulable").and_then(|v| v.as_bool());
+                    let deadlocks = res
+                        .metrics
+                        .get("deadlock_states")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                    let max_wcrt = res
+                        .metrics
+                        .get("tasks")
+                        .and_then(|v| v.as_array())
+                        .and_then(|tasks| {
+                            tasks
+                                .iter()
+                                .filter_map(|t| t.get("wcrt").and_then(|w| w.as_f64()))
+                                .reduce(f64::max)
+                        });
+                    PolicySweepRow {
+                        policy: policy_str,
+                        ok: res.ok,
+                        partial: res.partial,
+                        schedulable,
+                        states: res.scg.nodes.len(),
+                        deadlocks,
+                        max_wcrt,
+                        elapsed_ms: res.elapsed_ms,
+                        error: res.error,
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    })
 }

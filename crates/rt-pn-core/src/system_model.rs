@@ -20,9 +20,67 @@ pub struct ModelOrigin {
 #[serde(rename_all = "camelCase")]
 pub struct LockSpec {
     pub id: String,
-    pub kind: String, // "mutex" | "spin"
+    pub kind: String, // "mutex" | "spin" | "semaphore"
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_tokens: Option<u32>,
+    #[serde(default)]
+    pub disable_irq: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoreSpec {
+    pub id: i64,
+    #[serde(default)]
+    pub core_type: String,
+    #[serde(default = "default_speed")]
+    pub speed: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preemption_cost: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+}
+
+fn default_speed() -> f64 {
+    1.0
+}
+
+impl Default for CoreSpec {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            core_type: String::new(),
+            speed: 1.0,
+            capacity: None,
+            preemption_cost: None,
+            policy: None,
+        }
+    }
+}
+
+/// Explicit ordered execution/suspension/lock step (`segments` in prioritized-tpn >= bfc3ba7).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplicitSegment {
+    pub kind: String, // "compute" | "suspend" | "acquire" | "release"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preemptible: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(default)]
+    pub disable_irq: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -84,6 +142,8 @@ pub struct TimingSegment {
     pub preemptible: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<i64>,
+    #[serde(default)]
+    pub disable_irq: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -170,11 +230,33 @@ pub struct TaskSpec {
     #[serde(default)]
     pub segments: Vec<TimingSegment>,
     #[serde(default)]
+    pub explicit_segments: Vec<ExplicitSegment>,
+    #[serde(default)]
     pub timing: TimingSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preemptible: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_policy: Option<String>,
+    #[serde(default)]
+    pub is_isr: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub irq_priority: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maskable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested: Option<bool>,
+    #[serde(default)]
+    pub allowed_core_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preemption_cost: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_response_jitter: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_suspension: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrun_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_depth: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub irq: Option<TaskIrqMeta>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -188,13 +270,15 @@ pub struct ChainSpec {
     pub tasks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantics: Option<String>, // "precedence" | "data_age" | "reaction_time"
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DependencySpec {
     pub id: String,
-    pub kind: String, // "seq" | "fork" | "join" | "alt"
+    pub kind: String, // "seq" | "fork" | "join" | "alt" | "dataflow" | "channel"
     pub sources: Vec<String>,
     pub targets: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -207,6 +291,16 @@ pub struct DependencySpec {
     pub sync_priority: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_time: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer_size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrun_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_bytes: Option<u32>,
 }
 
 fn default_one() -> u32 {
@@ -229,12 +323,22 @@ pub struct SystemModel {
     pub cores: u32,
     #[serde(default = "default_one")]
     pub cores_per_cpu: u32,
+    #[serde(default)]
+    pub core_specs: Vec<CoreSpec>,
     #[serde(default = "default_time_unit")]
     pub time_unit: String,
     #[serde(default = "default_policy")]
     pub policy: String,
     #[serde(default = "default_one")]
     pub task_place_capacity: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrun_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_depth: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preemption_cost: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tie_mode: Option<String>,
     #[serde(default)]
     pub tasks: Vec<TaskSpec>,
     #[serde(default)]
@@ -257,9 +361,14 @@ impl Default for SystemModel {
             name: "system_model".to_string(),
             cores: 2,
             cores_per_cpu: 1,
+            core_specs: Vec::new(),
             time_unit: "ms".to_string(),
             policy: "fixed".to_string(),
             task_place_capacity: 1,
+            overrun_policy: None,
+            queue_depth: None,
+            preemption_cost: None,
+            tie_mode: None,
             tasks: Vec::new(),
             locks: Vec::new(),
             edges: Vec::new(),
@@ -323,6 +432,10 @@ pub fn segment_labels_for_locks(locks: &[String]) -> Vec<String> {
 }
 
 pub fn normalize_task_segments(task: &mut TaskSpec) {
+    // Explicit `segments` models (compute/suspend/acquire/release) bypass legacy 2L+1 lock expansion.
+    if !task.explicit_segments.is_empty() {
+        return;
+    }
     let labels = segment_labels_for_locks(&task.locks);
     let is_pending = matches!(task.timing, TimingSource::Pending { .. })
         && task.segments.iter().all(|seg| seg.min.is_none() && seg.max.is_none());
@@ -336,6 +449,7 @@ pub fn normalize_task_segments(task: &mut TaskSpec) {
                 label,
                 preemptible: existing.preemptible,
                 priority: existing.priority,
+                disable_irq: existing.disable_irq,
             });
         } else if is_pending {
             next.push(TimingSegment {
@@ -344,6 +458,7 @@ pub fn normalize_task_segments(task: &mut TaskSpec) {
                 label,
                 preemptible: None,
                 priority: None,
+                disable_irq: false,
             });
         } else if let TimingSource::Elf2tdg {
             bcet_cycles,
@@ -360,6 +475,7 @@ pub fn normalize_task_segments(task: &mut TaskSpec) {
                         label,
                         preemptible: None,
                         priority: None,
+                        disable_irq: false,
                     });
                 } else {
                     next.push(TimingSegment {
@@ -368,6 +484,7 @@ pub fn normalize_task_segments(task: &mut TaskSpec) {
                         label,
                         preemptible: None,
                         priority: None,
+                        disable_irq: false,
                     });
                 }
             } else {
@@ -377,6 +494,7 @@ pub fn normalize_task_segments(task: &mut TaskSpec) {
                     label,
                     preemptible: None,
                     priority: None,
+                    disable_irq: false,
                 });
             }
         } else {
@@ -386,6 +504,7 @@ pub fn normalize_task_segments(task: &mut TaskSpec) {
                 label,
                 preemptible: None,
                 priority: None,
+                disable_irq: false,
             });
         }
     }
@@ -425,6 +544,25 @@ pub fn normalize_model(model: &mut SystemModel) {
                         id: trimmed.to_string(),
                         kind: kind.to_string(),
                         note: None,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        for seg in &task.explicit_segments {
+            if let Some(lock_id) = seg.lock.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if seen_locks.insert(lock_id.to_string()) {
+                    let kind = if lock_id.starts_with("spin") {
+                        "spin"
+                    } else if lock_id.starts_with("sem") {
+                        "semaphore"
+                    } else {
+                        "mutex"
+                    };
+                    model.locks.push(LockSpec {
+                        id: lock_id.to_string(),
+                        kind: kind.to_string(),
+                        ..Default::default()
                     });
                 }
             }
@@ -534,19 +672,83 @@ pub fn from_tdg_json(root: &Value, fallback_name: &str) -> Result<SystemModel, S
         .unwrap_or(1)
         .max(1) as u32;
 
+    let mut core_specs = Vec::new();
+    if let Some(arr) = config.get("cores").and_then(Value::as_array) {
+        for (idx, item) in arr.iter().enumerate() {
+            let id = item.get("id").and_then(Value::as_i64).unwrap_or(idx as i64);
+            let core_type = item
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let speed = item
+                .get("speed")
+                .or_else(|| item.get("speed_factor"))
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0);
+            let capacity = item
+                .get("capacity")
+                .or_else(|| item.get("cores_per_cpu"))
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let preemption_cost = item
+                .get("preemption_cost")
+                .or_else(|| item.get("recovery_cost"))
+                .and_then(Value::as_i64);
+            let pol = item.get("policy").and_then(Value::as_str).map(str::to_string);
+            core_specs.push(CoreSpec {
+                id,
+                core_type,
+                speed,
+                capacity,
+                preemption_cost,
+                policy: pol,
+            });
+        }
+    }
+    let time_unit = config
+        .get("time_unit")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("ms")
+        .to_string();
+    let overrun_policy = config
+        .get("overrun_policy")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let queue_depth = config
+        .get("queue_depth")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32);
+    let preemption_cost = config
+        .get("preemption_cost")
+        .or_else(|| config.get("recovery_cost"))
+        .and_then(Value::as_i64);
+    let tie_mode = config
+        .get("tie_mode")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
     let mut locks = Vec::new();
     let mut seen_locks = BTreeSet::new();
-    let mut push_lock = |id: &str, explicit_kind: Option<&str>| {
+    let mut push_lock = |id: &str,
+                         explicit_kind: Option<&str>,
+                         capacity: Option<u32>,
+                         initial_tokens: Option<u32>,
+                         disable_irq: bool| {
         let trimmed = id.trim();
         if trimmed.is_empty() {
             return;
         }
         let kind = match explicit_kind {
             Some("spin") | Some("spinlock") => "spin",
+            Some("semaphore") | Some("counting_semaphore") | Some("sem") => "semaphore",
             Some("mutex") => "mutex",
             _ => {
                 if trimmed.starts_with("spin") {
                     "spin"
+                } else if trimmed.starts_with("sem") || capacity.is_some_and(|c| c > 1) {
+                    "semaphore"
                 } else {
                     "mutex"
                 }
@@ -557,26 +759,52 @@ pub fn from_tdg_json(root: &Value, fallback_name: &str) -> Result<SystemModel, S
                 id: trimmed.to_string(),
                 kind: kind.to_string(),
                 note: None,
+                capacity,
+                initial_tokens,
+                disable_irq,
             });
-        } else if explicit_kind.is_some() {
+        } else {
             if let Some(existing) = locks.iter_mut().find(|l| l.id == trimmed) {
-                existing.kind = kind.to_string();
+                if explicit_kind.is_some() {
+                    existing.kind = kind.to_string();
+                }
+                if capacity.is_some() {
+                    existing.capacity = capacity;
+                }
+                if initial_tokens.is_some() {
+                    existing.initial_tokens = initial_tokens;
+                }
+                if disable_irq {
+                    existing.disable_irq = true;
+                }
             }
         }
     };
     if let Some(shared) = config.get("shared_locks").and_then(Value::as_array) {
         for item in shared {
             if let Some(id) = item.as_str() {
-                push_lock(id, None);
+                push_lock(id, None, None, None, false);
             } else if let Some(id) = item.get("id").and_then(Value::as_str) {
-                push_lock(id, item.get("kind").and_then(Value::as_str));
+                push_lock(
+                    id,
+                    item.get("kind").and_then(Value::as_str),
+                    item.get("capacity").and_then(Value::as_u64).map(|v| v as u32),
+                    item.get("initial_tokens").and_then(Value::as_u64).map(|v| v as u32),
+                    item.get("disable_irq").and_then(Value::as_bool).unwrap_or(false),
+                );
             }
         }
     }
     if let Some(resources) = config.get("resources").and_then(Value::as_array) {
         for item in resources {
             if let Some(id) = item.get("id").and_then(Value::as_str) {
-                push_lock(id, item.get("kind").and_then(Value::as_str));
+                push_lock(
+                    id,
+                    item.get("kind").and_then(Value::as_str),
+                    item.get("capacity").and_then(Value::as_u64).map(|v| v as u32),
+                    item.get("initial_tokens").and_then(Value::as_u64).map(|v| v as u32),
+                    item.get("disable_irq").and_then(Value::as_bool).unwrap_or(false),
+                );
             }
         }
     }
@@ -787,6 +1015,7 @@ pub fn from_tdg_json(root: &Value, fallback_name: &str) -> Result<SystemModel, S
                             label,
                             preemptible: pair.get(2).and_then(Value::as_bool),
                             priority: None,
+                            disable_irq: false,
                         });
                     }
                 } else if let Some(obj) = item.as_object() {
@@ -796,10 +1025,95 @@ pub fn from_tdg_json(root: &Value, fallback_name: &str) -> Result<SystemModel, S
                         label,
                         preemptible: obj.get("preemptible").and_then(Value::as_bool),
                         priority: obj.get("priority").and_then(Value::as_i64),
+                        disable_irq: obj
+                            .get("disable_irq")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                     });
                 }
             }
         }
+
+        let mut explicit_segments = Vec::new();
+        if let Some(raw_segs) = node.get("segments").and_then(Value::as_array) {
+            for item in raw_segs {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                let kind = obj
+                    .get("kind")
+                    .or_else(|| obj.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("compute")
+                    .to_string();
+                let (min, max) = if let Some(tarr) = obj.get("time").and_then(Value::as_array) {
+                    (
+                        tarr.first().and_then(Value::as_f64),
+                        tarr.get(1).and_then(Value::as_f64),
+                    )
+                } else {
+                    (
+                        obj.get("min").and_then(Value::as_f64),
+                        obj.get("max").and_then(Value::as_f64),
+                    )
+                };
+                explicit_segments.push(ExplicitSegment {
+                    kind,
+                    min,
+                    max,
+                    lock: obj
+                        .get("lock")
+                        .or_else(|| obj.get("resource"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    preemptible: obj.get("preemptible").and_then(Value::as_bool),
+                    priority: obj.get("priority").and_then(Value::as_i64),
+                    disable_irq: obj
+                        .get("disable_irq")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                });
+            }
+        }
+
+        let is_isr = node_type == "isr" || node_type == "interrupt";
+        let kind = if is_isr { "interrupt".to_string() } else { kind };
+        let irq_priority = node
+            .get("irq_priority")
+            .or_else(|| node.get("irq_level"))
+            .and_then(Value::as_i64);
+        let maskable = node.get("maskable").and_then(Value::as_bool);
+        let nested = node.get("nested").and_then(Value::as_bool);
+        let allowed_core_types: Vec<String> = node
+            .get("allowed_core_types")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let task_preemption_cost = node
+            .get("preemption_cost")
+            .or_else(|| node.get("recovery_cost"))
+            .and_then(Value::as_i64);
+        let max_response_jitter = node
+            .get("max_response_jitter")
+            .or_else(|| node.get("max_jitter"))
+            .and_then(Value::as_i64);
+        let max_suspension = node
+            .get("max_suspension")
+            .or_else(|| node.get("max_suspension_threshold"))
+            .and_then(Value::as_f64);
+        let task_overrun_policy = node
+            .get("overrun_policy")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let task_queue_depth = node
+            .get("queue_depth")
+            .and_then(Value::as_u64)
+            .map(|v| v as u32);
 
         let wcet_kind = node
             .get("wcet_kind")
@@ -849,9 +1163,20 @@ pub fn from_tdg_json(root: &Value, fallback_name: &str) -> Result<SystemModel, S
             placement: TaskPlacement { core, allowed },
             locks: task_locks,
             segments,
+            explicit_segments,
             timing,
             preemptible,
             join_policy,
+            is_isr,
+            irq_priority,
+            maskable,
+            nested,
+            allowed_core_types,
+            preemption_cost: task_preemption_cost,
+            max_response_jitter,
+            max_suspension,
+            overrun_policy: task_overrun_policy,
+            queue_depth: task_queue_depth,
             irq: None,
             position: None,
         };
@@ -862,7 +1187,7 @@ pub fn from_tdg_json(root: &Value, fallback_name: &str) -> Result<SystemModel, S
     // Reconstruct high-level DependencySpecs from edges + sync_nodes
     let mut incoming_to_sync: HashMap<String, Vec<String>> = HashMap::new();
     let mut outgoing_from_sync: HashMap<String, Vec<String>> = HashMap::new();
-    let mut direct_edges: Vec<(String, String, Option<String>, Option<String>)> = Vec::new();
+    let mut direct_edges: Vec<&Value> = Vec::new();
 
     for edge in &raw_edges {
         if edge.get("style").and_then(Value::as_str) == Some("dashed") {
@@ -877,15 +1202,6 @@ pub fn from_tdg_json(root: &Value, fallback_name: &str) -> Result<SystemModel, S
         if src == dst {
             continue;
         }
-        let label = edge
-            .get("label")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string);
-        let edge_kind = edge
-            .get("kind")
-            .and_then(Value::as_str)
-            .map(str::to_ascii_lowercase);
         if sync_nodes.contains_key(dst) {
             incoming_to_sync
                 .entry(dst.to_string())
@@ -897,7 +1213,7 @@ pub fn from_tdg_json(root: &Value, fallback_name: &str) -> Result<SystemModel, S
                 .or_default()
                 .push(dst.to_string());
         } else {
-            direct_edges.push((src.to_string(), dst.to_string(), label, edge_kind));
+            direct_edges.push(edge);
         }
     }
 
@@ -946,15 +1262,58 @@ pub fn from_tdg_json(root: &Value, fallback_name: &str) -> Result<SystemModel, S
             sync_core,
             sync_priority,
             sync_time,
+            ..Default::default()
         });
         edge_counter += 1;
     }
 
-    for (src, dst, label, raw_kind) in direct_edges {
+    for edge in direct_edges {
+        let src = edge.get("source").and_then(Value::as_str).unwrap_or_default().to_string();
+        let dst = edge.get("target").and_then(Value::as_str).unwrap_or_default().to_string();
+        let label = edge
+            .get("label")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string);
+        let raw_kind = edge
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase);
         let dep_kind = match raw_kind.as_deref() {
             Some("branch") | Some("xor") | Some("choice") => "alt",
+            Some("dataflow") | Some("register") => "dataflow",
+            Some("channel") | Some("fifo") => "channel",
             _ => "seq",
         };
+        let delay = edge.get("delay").and_then(|dj| {
+            if let Some(arr) = dj.as_array() {
+                if arr.len() == 2 {
+                    Some([arr[0].as_f64()?, arr[1].as_f64()?])
+                } else {
+                    None
+                }
+            } else {
+                dj.as_f64().map(|v| [v, v])
+            }
+        });
+        let buffer_size = edge
+            .get("buffer_size")
+            .or_else(|| edge.get("capacity"))
+            .and_then(Value::as_u64)
+            .map(|v| v as u32);
+        let initial_tokens = edge
+            .get("initial_tokens")
+            .and_then(Value::as_u64)
+            .map(|v| v as u32);
+        let edge_overrun = edge
+            .get("overrun_policy")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let payload_bytes = edge
+            .get("payload_bytes")
+            .and_then(Value::as_u64)
+            .map(|v| v as u32);
+
         edges.push(DependencySpec {
             id: format!("dep_{edge_counter}"),
             kind: dep_kind.to_string(),
@@ -965,6 +1324,11 @@ pub fn from_tdg_json(root: &Value, fallback_name: &str) -> Result<SystemModel, S
             sync_core: None,
             sync_priority: None,
             sync_time: None,
+            delay,
+            buffer_size,
+            initial_tokens,
+            overrun_policy: edge_overrun,
+            payload_bytes,
         });
         edge_counter += 1;
     }
@@ -986,10 +1350,16 @@ pub fn from_tdg_json(root: &Value, fallback_name: &str) -> Result<SystemModel, S
                         })
                         .unwrap_or_default();
                     let deadline = item.get("deadline").and_then(Value::as_f64);
+                    let semantics = item
+                        .get("semantics")
+                        .or_else(|| item.get("metric"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
                     chains.push(ChainSpec {
                         id: id.to_string(),
                         tasks: chain_tasks,
                         deadline,
+                        semantics,
                     });
                 }
             }
@@ -1000,9 +1370,14 @@ pub fn from_tdg_json(root: &Value, fallback_name: &str) -> Result<SystemModel, S
         name,
         cores,
         cores_per_cpu,
-        time_unit: "ms".to_string(),
+        core_specs,
+        time_unit,
         policy,
         task_place_capacity,
+        overrun_policy,
+        queue_depth,
+        preemption_cost,
+        tie_mode,
         tasks,
         locks,
         edges,
@@ -1308,11 +1683,7 @@ pub fn from_rtsl(source: &str, fallback_name: &str) -> Result<SystemModel, Strin
                     kind: kind.to_string(),
                     sources,
                     targets,
-                    label: None,
-                    sync_node_id: None,
-                    sync_core: None,
-                    sync_priority: None,
-                    sync_time: None,
+                    ..Default::default()
                 });
                 edge_counter += 1;
             }
@@ -1582,8 +1953,7 @@ pub fn from_rtsl(source: &str, fallback_name: &str) -> Result<SystemModel, Strin
                                     .get(idx)
                                     .cloned()
                                     .unwrap_or_else(|| format!("seg_{}", idx + 1)),
-                                preemptible: None,
-                                priority: None,
+                                ..Default::default()
                             })
                             .collect()
                     };
@@ -1606,10 +1976,7 @@ pub fn from_rtsl(source: &str, fallback_name: &str) -> Result<SystemModel, Strin
                         locks,
                         segments,
                         timing,
-                        preemptible: None,
-                        join_policy: None,
-                        irq: None,
-                        position: None,
+                        ..Default::default()
                     };
                     normalize_task_segments(&mut task);
                     tasks.push(task);
@@ -1639,11 +2006,7 @@ pub fn from_rtsl(source: &str, fallback_name: &str) -> Result<SystemModel, Strin
                         kind: kind.to_string(),
                         sources,
                         targets,
-                        label: None,
-                        sync_node_id: None,
-                        sync_core: None,
-                        sync_priority: None,
-                        sync_time: None,
+                        ..Default::default()
                     });
                     edge_counter += 1;
                 }
@@ -1672,16 +2035,13 @@ pub fn from_rtsl(source: &str, fallback_name: &str) -> Result<SystemModel, Strin
         policy,
         task_place_capacity: 1,
         tasks,
-        locks: Vec::new(),
         edges,
-        interrupts: Vec::new(),
-        core_policies: BTreeMap::new(),
-        chains: Vec::new(),
         origin: ModelOrigin {
             kind: "rtsl".to_string(),
             path: String::new(),
             sha256: None,
         },
+        ..Default::default()
     })
 }
 
@@ -1941,8 +2301,7 @@ pub fn from_dot(source: &str, fallback_name: &str) -> Result<SystemModel, String
                     .get(idx)
                     .cloned()
                     .unwrap_or_else(|| format!("seg_{}", idx + 1)),
-                preemptible: None,
-                priority: None,
+                ..Default::default()
             })
             .collect();
 
@@ -1983,10 +2342,7 @@ pub fn from_dot(source: &str, fallback_name: &str) -> Result<SystemModel, String
                 method: Some("dot-import".to_string()),
                 artifact: None,
             },
-            preemptible: None,
-            join_policy: None,
-            irq: None,
-            position: None,
+            ..Default::default()
         };
         normalize_task_segments(&mut task);
         tasks.push(task);
@@ -2021,11 +2377,8 @@ pub fn from_dot(source: &str, fallback_name: &str) -> Result<SystemModel, String
                 kind: kind.clone(),
                 sources,
                 targets,
-                label: None,
                 sync_node_id: Some(sync_id.clone()),
-                sync_core: None,
-                sync_priority: None,
-                sync_time: None,
+                ..Default::default()
             });
             edge_counter += 1;
         }
@@ -2049,11 +2402,7 @@ pub fn from_dot(source: &str, fallback_name: &str) -> Result<SystemModel, String
                 },
                 sources: vec![src],
                 targets: targets_with_attrs.into_iter().map(|(dst, _)| dst).collect(),
-                label: None,
-                sync_node_id: None,
-                sync_core: None,
-                sync_priority: None,
-                sync_time: None,
+                ..Default::default()
             });
             edge_counter += 1;
         } else {
@@ -2064,10 +2413,7 @@ pub fn from_dot(source: &str, fallback_name: &str) -> Result<SystemModel, String
                     sources: vec![src.clone()],
                     targets: vec![dst],
                     label: attrs.get("label").cloned(),
-                    sync_node_id: None,
-                    sync_core: None,
-                    sync_priority: None,
-                    sync_time: None,
+                    ..Default::default()
                 });
                 edge_counter += 1;
             }
@@ -2083,16 +2429,13 @@ pub fn from_dot(source: &str, fallback_name: &str) -> Result<SystemModel, String
         policy,
         task_place_capacity: 1,
         tasks,
-        locks: Vec::new(),
         edges,
-        interrupts: Vec::new(),
-        core_policies: BTreeMap::new(),
-        chains: Vec::new(),
         origin: ModelOrigin {
             kind: "dot".to_string(),
             path: String::new(),
             sha256: None,
         },
+        ..Default::default()
     };
     normalize_model(&mut model);
     Ok(model)
@@ -2118,7 +2461,21 @@ pub fn to_tdg_json_with_options(
     let resources: Vec<Value> = normalized
         .locks
         .iter()
-        .map(|l| json!({ "id": l.id, "kind": l.kind }))
+        .map(|l| {
+            let mut obj = serde_json::Map::new();
+            obj.insert("id".to_string(), json!(l.id));
+            obj.insert("kind".to_string(), json!(l.kind));
+            if let Some(cap) = l.capacity {
+                obj.insert("capacity".to_string(), json!(cap));
+            }
+            if let Some(init) = l.initial_tokens {
+                obj.insert("initial_tokens".to_string(), json!(init));
+            }
+            if l.disable_irq {
+                obj.insert("disable_irq".to_string(), json!(true));
+            }
+            Value::Object(obj)
+        })
         .collect();
     let mut starts = Vec::new();
     let mut ends = Vec::new();
@@ -2171,7 +2528,7 @@ pub fn to_tdg_json_with_options(
             && task.segments.iter().any(|s| s.min.is_none() || s.max.is_none());
 
         let mut time_segments = Vec::new();
-        if !is_pending_task {
+        if !is_pending_task && task.explicit_segments.is_empty() {
             for seg in &task.segments {
                 let lo = seg.min.ok_or_else(|| {
                     format!("task `{}` has pending timing segment `{}`", task.id, seg.label)
@@ -2182,7 +2539,7 @@ pub fn to_tdg_json_with_options(
                 // Conservative integer rounding for TDG JSON engine ticks (cycles / ms / us)
                 let lo_i = lo.floor() as i64;
                 let hi_i = hi.ceil() as i64;
-                if seg.preemptible.is_some() || seg.priority.is_some() {
+                if seg.preemptible.is_some() || seg.priority.is_some() || seg.disable_irq {
                     let mut obj = serde_json::Map::new();
                     obj.insert("min".to_string(), json!(lo_i));
                     obj.insert("max".to_string(), json!(hi_i));
@@ -2191,6 +2548,9 @@ pub fn to_tdg_json_with_options(
                     }
                     if let Some(prio) = seg.priority {
                         obj.insert("priority".to_string(), json!(prio));
+                    }
+                    if seg.disable_irq {
+                        obj.insert("disable_irq".to_string(), json!(true));
                     }
                     time_segments.push(Value::Object(obj));
                 } else {
@@ -2238,9 +2598,21 @@ pub fn to_tdg_json_with_options(
 
         let mut node = serde_json::Map::new();
         node.insert("id".to_string(), json!(task.id));
-        node.insert("type".to_string(), json!("task"));
+        let emit_isr = task.is_isr || task.kind == "interrupt";
+        node.insert("type".to_string(), json!(if emit_isr { "isr" } else { "task" }));
         if let Some(prio) = task.priority {
             node.insert("priority".to_string(), json!(prio));
+        }
+        if emit_isr {
+            if let Some(ip) = task.irq_priority.or(task.priority) {
+                node.insert("irq_priority".to_string(), json!(ip));
+            }
+            if let Some(maskable) = task.maskable {
+                node.insert("maskable".to_string(), json!(maskable));
+            }
+            if let Some(nested) = task.nested {
+                node.insert("nested".to_string(), json!(nested));
+            }
         }
         let resolved_core = task.placement.core.unwrap_or(0);
         node.insert("core".to_string(), json!(resolved_core));
@@ -2254,6 +2626,9 @@ pub fn to_tdg_json_with_options(
                 node.insert("allowed_cores".to_string(), json!(set));
             }
             _ => {}
+        }
+        if !task.allowed_core_types.is_empty() {
+            node.insert("allowed_core_types".to_string(), json!(task.allowed_core_types));
         }
 
         if let Some(deadline) = task.deadline {
@@ -2271,8 +2646,60 @@ pub fn to_tdg_json_with_options(
         {
             node.insert("join_policy".to_string(), json!(join_policy));
         }
-        node.insert("time".to_string(), Value::Array(time_segments));
-        node.insert("locks".to_string(), json!(task.locks));
+        if let Some(pc) = task.preemption_cost {
+            node.insert("preemption_cost".to_string(), json!(pc));
+        }
+        if let Some(mj) = task.max_response_jitter {
+            node.insert("max_response_jitter".to_string(), json!(mj));
+        }
+        if let Some(ms) = task.max_suspension {
+            node.insert("max_suspension".to_string(), json!(ms));
+        }
+        if let Some(op) = task.overrun_policy.as_deref().filter(|s| !s.is_empty()) {
+            node.insert("overrun_policy".to_string(), json!(op));
+        }
+        if let Some(qd) = task.queue_depth {
+            node.insert("queue_depth".to_string(), json!(qd));
+        }
+        if !task.explicit_segments.is_empty() {
+            let explicit_arr: Vec<Value> = task
+                .explicit_segments
+                .iter()
+                .map(|seg| {
+                    let mut obj = serde_json::Map::new();
+                    obj.insert("kind".to_string(), json!(seg.kind));
+                    if seg.kind == "compute" || seg.kind == "suspend" {
+                        let lo = seg.min.unwrap_or(0.0).floor() as i64;
+                        let hi = seg.max.unwrap_or(0.0).ceil() as i64;
+                        obj.insert("min".to_string(), json!(lo));
+                        obj.insert("max".to_string(), json!(hi));
+                        if seg.disable_irq {
+                            obj.insert("disable_irq".to_string(), json!(true));
+                        }
+                        if seg.kind == "compute" {
+                            if let Some(p) = seg.preemptible {
+                                obj.insert("preemptible".to_string(), json!(p));
+                            }
+                            if let Some(pr) = seg.priority {
+                                obj.insert("priority".to_string(), json!(pr));
+                            }
+                        }
+                    } else if let Some(lk) = &seg.lock {
+                        obj.insert("lock".to_string(), json!(lk));
+                        if seg.kind == "acquire" {
+                            if let Some(pr) = seg.priority {
+                                obj.insert("priority".to_string(), json!(pr));
+                            }
+                        }
+                    }
+                    Value::Object(obj)
+                })
+                .collect();
+            node.insert("segments".to_string(), Value::Array(explicit_arr));
+        } else {
+            node.insert("time".to_string(), Value::Array(time_segments));
+            node.insert("locks".to_string(), json!(task.locks));
+        }
         node.insert("wcet_kind".to_string(), json!(wcet_kind));
         if !wcet_method.is_empty() {
             node.insert("wcet_method".to_string(), json!(wcet_method));
@@ -2355,17 +2782,44 @@ pub fn to_tdg_json_with_options(
                 tdg_edges.push(json!({ "source": sync_id, "target": dst }));
             }
             _ => {
-                // "seq" or "alt" (XOR branch)
+                // "seq", "alt" (branch), "dataflow", or "channel"
                 for src in &dep.sources {
                     for dst in &dep.targets {
                         let mut edge = serde_json::Map::new();
                         edge.insert("source".to_string(), json!(src));
                         edge.insert("target".to_string(), json!(dst));
-                        if dep.kind == "alt" {
-                            edge.insert("kind".to_string(), json!("branch"));
+                        match dep.kind.as_str() {
+                            "alt" => {
+                                edge.insert("kind".to_string(), json!("branch"));
+                            }
+                            "dataflow" => {
+                                edge.insert("kind".to_string(), json!("dataflow"));
+                            }
+                            "channel" => {
+                                edge.insert("kind".to_string(), json!("channel"));
+                            }
+                            _ => {}
                         }
                         if let Some(lbl) = dep.label.as_deref().filter(|s| !s.trim().is_empty()) {
                             edge.insert("label".to_string(), json!(lbl));
+                        }
+                        if let Some([dmin, dmax]) = dep.delay {
+                            edge.insert(
+                                "delay".to_string(),
+                                json!([dmin.floor() as i64, dmax.ceil() as i64]),
+                            );
+                        }
+                        if let Some(bs) = dep.buffer_size {
+                            edge.insert("buffer_size".to_string(), json!(bs));
+                        }
+                        if let Some(it) = dep.initial_tokens {
+                            edge.insert("initial_tokens".to_string(), json!(it));
+                        }
+                        if let Some(op) = dep.overrun_policy.as_deref().filter(|s| !s.is_empty()) {
+                            edge.insert("overrun_policy".to_string(), json!(op));
+                        }
+                        if let Some(pb) = dep.payload_bytes {
+                            edge.insert("payload_bytes".to_string(), json!(pb));
                         }
                         tdg_edges.push(Value::Object(edge));
                     }
@@ -2377,6 +2831,33 @@ pub fn to_tdg_json_with_options(
     let mut cfg = serde_json::Map::new();
     cfg.insert("num_cpus".to_string(), json!(normalized.cores));
     cfg.insert("cores_per_cpu".to_string(), json!(normalized.cores_per_cpu));
+    if !normalized.core_specs.is_empty() {
+        let cores_arr: Vec<Value> = normalized
+            .core_specs
+            .iter()
+            .map(|c| {
+                let mut obj = serde_json::Map::new();
+                obj.insert("id".to_string(), json!(c.id));
+                if !c.core_type.is_empty() {
+                    obj.insert("type".to_string(), json!(c.core_type));
+                }
+                if (c.speed - 1.0).abs() > 1e-9 {
+                    obj.insert("speed".to_string(), json!(c.speed));
+                }
+                if let Some(cap) = c.capacity {
+                    obj.insert("capacity".to_string(), json!(cap));
+                }
+                if let Some(pc) = c.preemption_cost {
+                    obj.insert("preemption_cost".to_string(), json!(pc));
+                }
+                if let Some(pol) = c.policy.as_deref().filter(|s| !s.is_empty()) {
+                    obj.insert("policy".to_string(), json!(pol));
+                }
+                Value::Object(obj)
+            })
+            .collect();
+        cfg.insert("cores".to_string(), Value::Array(cores_arr));
+    }
     cfg.insert("shared_locks".to_string(), json!(shared_locks));
     if !resources.is_empty() {
         cfg.insert("resources".to_string(), json!(resources));
@@ -2389,6 +2870,21 @@ pub fn to_tdg_json_with_options(
         "task_place_capacity".to_string(),
         json!(normalized.task_place_capacity),
     );
+    if !normalized.time_unit.is_empty() {
+        cfg.insert("time_unit".to_string(), json!(normalized.time_unit));
+    }
+    if let Some(op) = normalized.overrun_policy.as_deref().filter(|s| !s.is_empty()) {
+        cfg.insert("overrun_policy".to_string(), json!(op));
+    }
+    if let Some(qd) = normalized.queue_depth {
+        cfg.insert("queue_depth".to_string(), json!(qd));
+    }
+    if let Some(pc) = normalized.preemption_cost {
+        cfg.insert("preemption_cost".to_string(), json!(pc));
+    }
+    if let Some(tm) = normalized.tie_mode.as_deref().filter(|s| !s.is_empty()) {
+        cfg.insert("tie_mode".to_string(), json!(tm));
+    }
     cfg.insert("start".to_string(), json!(starts));
     cfg.insert("end".to_string(), json!(ends));
     cfg.insert("periodic".to_string(), json!(periodic));
@@ -2411,6 +2907,9 @@ pub fn to_tdg_json_with_options(
                 item.insert("tasks".to_string(), json!(c.tasks));
                 if let Some(dl) = c.deadline.filter(|&v| v >= 0.0) {
                     item.insert("deadline".to_string(), json!(dl.round() as i64));
+                }
+                if let Some(sem) = c.semantics.as_deref().filter(|s| !s.is_empty()) {
+                    item.insert("semantics".to_string(), json!(sem));
                 }
                 Value::Object(item)
             })
@@ -3497,6 +3996,7 @@ mod tests {
                 path: "fw.elf".to_string(),
                 sha256: None,
             },
+            ..Default::default()
         };
         normalize_model(&mut model);
         assert_eq!(model.tasks[0].segments.len(), 3);
@@ -3620,6 +4120,7 @@ mod tests {
                 path: "rust-concurrency.elf".to_string(),
                 sha256: None,
             },
+            ..Default::default()
         };
         normalize_model(&mut model);
         let tdg = to_tdg_json(&model, false).expect("serialize bridged TDG JSON");
@@ -3665,6 +4166,7 @@ mod tests {
                             label: "pre:bus_lock".to_string(),
                             preemptible: Some(true),
                             priority: None,
+                            disable_irq: false,
                         },
                         TimingSegment {
                             min: Some(2.0),
@@ -3672,6 +4174,7 @@ mod tests {
                             label: "cs:bus_lock".to_string(),
                             preemptible: Some(false),
                             priority: Some(30),
+                            disable_irq: false,
                         },
                         TimingSegment {
                             min: Some(1.0),
@@ -3679,6 +4182,7 @@ mod tests {
                             label: "tail".to_string(),
                             preemptible: None,
                             priority: None,
+                            disable_irq: false,
                         },
                     ],
                     preemptible: Some(true),
@@ -3710,6 +4214,7 @@ mod tests {
                 id: "bus_lock".to_string(),
                 kind: "spin".to_string(),
                 note: None,
+                ..Default::default()
             }],
             edges: vec![DependencySpec {
                 id: "dep_1".to_string(),
@@ -3724,12 +4229,14 @@ mod tests {
                 id: "c1".to_string(),
                 tasks: vec!["sp_src".to_string(), "sink".to_string()],
                 deadline: Some(45.0),
+                semantics: None,
             }],
             origin: ModelOrigin {
                 kind: "json".to_string(),
                 path: String::new(),
                 sha256: None,
             },
+            ..Default::default()
         };
         normalize_model(&mut model);
         let diags = validate_model(&model, None).expect("validate v2");
@@ -3761,5 +4268,181 @@ mod tests {
         let sink = reimported.tasks.iter().find(|t| t.id == "sink").unwrap();
         assert_eq!(sink.join_policy.as_deref(), Some("and"));
         assert_eq!(reimported.edges[0].kind, "alt");
+    }
+
+    #[test]
+    fn roundtrips_bfc3ba7_extended_tdg_features() {
+        let mut model = SystemModel {
+            name: "extended_rtos".to_string(),
+            cores: 2,
+            cores_per_cpu: 1,
+            core_specs: vec![
+                CoreSpec {
+                    id: 0,
+                    core_type: "big".to_string(),
+                    speed: 2.0,
+                    preemption_cost: Some(1),
+                    ..Default::default()
+                },
+                CoreSpec {
+                    id: 1,
+                    core_type: "little".to_string(),
+                    speed: 1.0,
+                    ..Default::default()
+                },
+            ],
+            time_unit: "us".to_string(),
+            policy: "fixed_prior_with_resume".to_string(),
+            overrun_policy: Some("queue".to_string()),
+            queue_depth: Some(2),
+            preemption_cost: Some(1),
+            tie_mode: Some("fifo".to_string()),
+            tasks: vec![
+                TaskSpec {
+                    id: "uart_isr".to_string(),
+                    kind: "interrupt".to_string(),
+                    is_isr: true,
+                    irq_priority: Some(200),
+                    maskable: Some(true),
+                    nested: Some(false),
+                    activation: TaskActivation {
+                        period: Some(40.0),
+                        start: true,
+                        ..Default::default()
+                    },
+                    priority: Some(200),
+                    placement: TaskPlacement {
+                        core: Some(0),
+                        allowed: None,
+                    },
+                    segments: vec![TimingSegment {
+                        min: Some(1.0),
+                        max: Some(2.0),
+                        label: "exec".to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                TaskSpec {
+                    id: "worker".to_string(),
+                    kind: "periodic".to_string(),
+                    activation: TaskActivation {
+                        period: Some(50.0),
+                        start: true,
+                        ..Default::default()
+                    },
+                    deadline: Some(45.0),
+                    priority: Some(100),
+                    placement: TaskPlacement {
+                        core: Some(1),
+                        allowed: None,
+                    },
+                    explicit_segments: vec![
+                        ExplicitSegment {
+                            kind: "acquire".to_string(),
+                            lock: Some("sem_buf".to_string()),
+                            ..Default::default()
+                        },
+                        ExplicitSegment {
+                            kind: "compute".to_string(),
+                            min: Some(2.0),
+                            max: Some(3.0),
+                            preemptible: Some(true),
+                            ..Default::default()
+                        },
+                        ExplicitSegment {
+                            kind: "suspend".to_string(),
+                            min: Some(1.0),
+                            max: Some(2.0),
+                            ..Default::default()
+                        },
+                        ExplicitSegment {
+                            kind: "release".to_string(),
+                            lock: Some("sem_buf".to_string()),
+                            ..Default::default()
+                        },
+                    ],
+                    max_response_jitter: Some(20),
+                    ..Default::default()
+                },
+                TaskSpec {
+                    id: "consumer".to_string(),
+                    kind: "periodic".to_string(),
+                    activation: TaskActivation {
+                        period: Some(50.0),
+                        start: true,
+                        end: true,
+                        ..Default::default()
+                    },
+                    priority: Some(80),
+                    placement: TaskPlacement {
+                        core: Some(1),
+                        allowed: None,
+                    },
+                    segments: vec![TimingSegment {
+                        min: Some(1.0),
+                        max: Some(2.0),
+                        label: "exec".to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            locks: vec![LockSpec {
+                id: "sem_buf".to_string(),
+                kind: "semaphore".to_string(),
+                capacity: Some(2),
+                initial_tokens: Some(2),
+                ..Default::default()
+            }],
+            edges: vec![
+                DependencySpec {
+                    id: "df_1".to_string(),
+                    kind: "dataflow".to_string(),
+                    sources: vec!["worker".to_string()],
+                    targets: vec!["consumer".to_string()],
+                    ..Default::default()
+                },
+                DependencySpec {
+                    id: "ch_1".to_string(),
+                    kind: "channel".to_string(),
+                    sources: vec!["uart_isr".to_string()],
+                    targets: vec!["worker".to_string()],
+                    buffer_size: Some(4),
+                    initial_tokens: Some(0),
+                    payload_bytes: Some(64),
+                    ..Default::default()
+                },
+            ],
+            chains: vec![ChainSpec {
+                id: "sensor_age".to_string(),
+                tasks: vec!["worker".to_string(), "consumer".to_string()],
+                deadline: Some(80.0),
+                semantics: Some("data_age".to_string()),
+            }],
+            ..Default::default()
+        };
+
+        normalize_model(&mut model);
+        let tdg = to_tdg_json(&model, false).expect("export extended tdg");
+        assert_eq!(tdg["configuration"]["cores"].as_array().unwrap().len(), 2);
+        assert_eq!(tdg["configuration"]["resources"][0]["kind"], "semaphore");
+        assert_eq!(tdg["configuration"]["resources"][0]["capacity"], 2);
+        assert_eq!(tdg["nodes"][0]["type"], "isr");
+        assert_eq!(tdg["nodes"][1]["segments"].as_array().unwrap().len(), 4);
+        assert_eq!(tdg["edges"][0]["kind"], "dataflow");
+        assert_eq!(tdg["edges"][1]["kind"], "channel");
+        assert_eq!(tdg["edges"][1]["buffer_size"], 4);
+        assert_eq!(tdg["chains"][0]["semantics"], "data_age");
+
+        let back = from_tdg_json(&tdg, "extended_rtos").expect("reimport extended tdg");
+        assert_eq!(back.core_specs.len(), 2);
+        assert_eq!(back.locks[0].kind, "semaphore");
+        assert_eq!(back.locks[0].capacity, Some(2));
+        assert!(back.tasks[0].is_isr);
+        assert_eq!(back.tasks[1].explicit_segments.len(), 4);
+        assert_eq!(back.edges[0].kind, "dataflow");
+        assert_eq!(back.edges[1].kind, "channel");
+        assert_eq!(back.chains[0].semantics.as_deref(), Some("data_age"));
     }
 }

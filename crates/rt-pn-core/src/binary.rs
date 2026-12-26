@@ -1663,6 +1663,162 @@ pub fn extract_system_candidates(
     }
 }
 
+/// Promote extracted ELF execution roots and concurrency dependencies into a
+/// runnable `SystemModel` (with first-class ISR metadata for vector-table ISRs
+/// and cycle-accurate BCET/WCET intervals) ready for `ptpn analyze`.
+pub fn promote_candidates_to_model(
+    candidates: &ElfSystemCandidates,
+    default_period_cycles: f64,
+) -> crate::system_model::SystemModel {
+    use crate::system_model::*;
+    let stem = Path::new(&candidates.elf_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("firmware")
+        .to_string();
+
+    let mut tasks = Vec::new();
+    let mut fn_to_task: HashMap<String, String> = HashMap::new();
+    let mut locks_seen: BTreeSet<String> = BTreeSet::new();
+    let mut locks: Vec<LockSpec> = Vec::new();
+
+    for (idx, cand) in candidates.tasks.iter().enumerate() {
+        if !cand.included_by_default {
+            continue;
+        }
+        fn_to_task.insert(cand.function_id.clone(), cand.id.clone());
+        let is_isr = cand.root_kind == "isr";
+        let lo = cand.bcet_cycles.unwrap_or(cand.wcet_cycles).floor().max(1.0);
+        let hi = cand.wcet_cycles.ceil().max(lo);
+        let period = (default_period_cycles.max(hi * 4.0)).round();
+
+        let mut task_locks = Vec::new();
+        for ev in &cand.lock_events {
+            if !task_locks.contains(&ev.suggested_lock) {
+                task_locks.push(ev.suggested_lock.clone());
+                if locks_seen.insert(ev.suggested_lock.clone()) {
+                    locks.push(LockSpec {
+                        id: ev.suggested_lock.clone(),
+                        kind: if ev.suggested_lock.starts_with("spin") {
+                            "spin".to_string()
+                        } else {
+                            "mutex".to_string()
+                        },
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+
+        tasks.push(TaskSpec {
+            id: cand.id.clone(),
+            kind: if is_isr {
+                "interrupt".to_string()
+            } else {
+                "periodic".to_string()
+            },
+            activation: TaskActivation {
+                period: Some(period),
+                start: !is_isr,
+                end: true,
+                ..Default::default()
+            },
+            deadline: Some(period),
+            priority: Some(if is_isr { 200 } else { 100 + (idx as i64) * 5 }),
+            placement: TaskPlacement {
+                core: Some(cand.core_id.clamp(0, candidates.cores.saturating_sub(1) as i64)),
+                allowed: None,
+            },
+            locks: task_locks,
+            segments: vec![TimingSegment {
+                min: Some(lo),
+                max: Some(hi),
+                label: "exec".to_string(),
+                ..Default::default()
+            }],
+            timing: TimingSource::Elf2tdg {
+                run_id: format!("elf-bridge-{idx}"),
+                elf_path: Some(candidates.elf_path.clone()),
+                root: cand.name.clone(),
+                function_id: Some(cand.function_id.clone()),
+                bcet_cycles: cand.bcet_cycles,
+                wcet_cycles: cand.wcet_cycles,
+                frequency_hz: candidates.frequency_hz,
+                status: cand.status.clone(),
+                split: "whole".to_string(),
+                artifact_sha256: candidates.profile_sha256.clone(),
+            },
+            is_isr,
+            irq_priority: is_isr.then_some(200),
+            maskable: is_isr.then_some(true),
+            irq: (cand.irq_number.is_some() || cand.vector_number.is_some()).then_some(
+                TaskIrqMeta {
+                    vector: cand.vector_number,
+                    irq_number: cand.irq_number,
+                },
+            ),
+            ..Default::default()
+        });
+    }
+
+    let mut edges = Vec::new();
+    let mut seq = 1usize;
+    for dep in &candidates.dependencies {
+        let Some(src) = fn_to_task
+            .get(&dep.from_function)
+            .cloned()
+            .or_else(|| dep.from_task.clone())
+        else {
+            continue;
+        };
+        let Some(dst) = fn_to_task
+            .get(&dep.to_function)
+            .cloned()
+            .or_else(|| dep.to_task.clone())
+        else {
+            continue;
+        };
+        if src == dst
+            || !tasks.iter().any(|t| t.id == src)
+            || !tasks.iter().any(|t| t.id == dst)
+        {
+            continue;
+        }
+        edges.push(DependencySpec {
+            id: format!("dep_{seq}"),
+            kind: "seq".to_string(),
+            sources: vec![src],
+            targets: vec![dst],
+            ..Default::default()
+        });
+        seq += 1;
+    }
+
+    let mut model = SystemModel {
+        name: format!("{stem}_system"),
+        cores: candidates.cores.max(1),
+        cores_per_cpu: 1,
+        time_unit: "cycles".to_string(),
+        policy: if locks.is_empty() {
+            "fixed_prior_with_resume".to_string()
+        } else {
+            "pip".to_string()
+        },
+        task_place_capacity: 1,
+        tasks,
+        locks,
+        edges,
+        origin: ModelOrigin {
+            kind: "elf".to_string(),
+            path: candidates.elf_path.clone(),
+            sha256: candidates.profile_sha256.clone(),
+        },
+        ..Default::default()
+    };
+    normalize_model(&mut model);
+    model
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
