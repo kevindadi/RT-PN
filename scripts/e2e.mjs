@@ -157,9 +157,8 @@ try {
   // ---- 5. pending timing discovery (`ptpn check`) ------------------------
   const pendingModel = path.join(
     paths.ptpnEngine,
-    "test",
-    "fixtures",
-    "introduction",
+    "benchmarks",
+    "examples",
     "demo-pending.json",
   );
   const checkEnvelope = JSON.parse(
@@ -180,7 +179,7 @@ try {
       ptpn,
       [
         "inspect",
-        "-f", path.join(paths.ptpnEngine, "test", "fixtures", "introduction", "demo.json"),
+        "-f", path.join(paths.ptpnEngine, "benchmarks", "examples", "demo.json"),
         "--policy", "fixed_prior_with_restart",
         "--tie", "arbitrary",
         "--diagnostics", "json",

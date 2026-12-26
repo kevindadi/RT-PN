@@ -14,7 +14,7 @@ import { bin, capture, detectToolchain, ensureDir, exists, paths, run, scratchEn
 const toolchain = detectToolchain({ required: true });
 ensureDir(paths.smoke);
 
-const ptpn = path.join(paths.ptpnBuild, bin("ptpn"));
+const ptpn = path.join(paths.ptpnBuild, "bin", bin("ptpn"));
 const out = (name) => path.join(paths.smoke, name);
 
 function requireFile(file) {
@@ -45,7 +45,7 @@ try {
   }
 
   const checkEnvelope = JSON.parse(
-    capture(ptpn, ["check", "-f", "test/fixtures/introduction/demo-pending.json", "--diagnostics", "json"], {
+    capture(ptpn, ["check", "-f", "benchmarks/examples/demo-pending.json", "--diagnostics", "json"], {
       cwd: paths.ptpnEngine,
     }),
   );
@@ -54,7 +54,7 @@ try {
   }
 
   const inspectEnvelope = JSON.parse(
-    capture(ptpn, ["inspect", "-f", "test/fixtures/introduction/demo.json", "--diagnostics", "json"], {
+    capture(ptpn, ["inspect", "-f", "benchmarks/examples/demo.json", "--diagnostics", "json"], {
       cwd: paths.ptpnEngine,
     }),
   );

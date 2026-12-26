@@ -38,7 +38,7 @@ function pruneStale(prefix) {
 
 try {
   ensureDir(paths.sidecars);
-  stageSidecar("ptpn", path.join(paths.ptpnBuild, bin("ptpn")));
+  stageSidecar("ptpn", path.join(paths.ptpnBuild, "bin", bin("ptpn")));
   stageSidecar("elf2tdg", path.join(paths.cargoTarget, "release", bin("elf2tdg")));
   pruneStale("ptpn");
   pruneStale("elf2tdg");

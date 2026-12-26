@@ -97,7 +97,7 @@ function buildPtpnMsvc() {
     });
   }
 
-  const binary = path.join(buildDir, bin("ptpn"));
+  const binary = path.join(buildDir, "bin", bin("ptpn"));
   if (!exists(binary)) throw new Error(`build finished but ${binary} is missing`);
   if (!testing) verifyStaticMsvc(msvc, binary);
 }
@@ -146,7 +146,7 @@ function buildPtpnMingw() {
   run(toolchain.cmake, configureArgs, { env });
   run(toolchain.cmake, ["--build", paths.ptpnBuild, "--parallel"], { env });
 
-  const binary = path.join(paths.ptpnBuild, bin("ptpn"));
+  const binary = path.join(paths.ptpnBuild, "bin", bin("ptpn"));
   if (!exists(binary)) throw new Error(`build finished but ${binary} is missing`);
   verifyStaticMingw(binary);
 }
@@ -244,7 +244,7 @@ try {
 
 console.log("\nEngines built:");
 if (target === "all" || target === "ptpn") {
-  console.log(`  ptpn    ${path.join(paths.ptpnBuild, bin("ptpn"))} (${toolchain.cxxToolchain})`);
+  console.log(`  ptpn    ${path.join(paths.ptpnBuild, "bin", bin("ptpn"))} (${toolchain.cxxToolchain})`);
 }
 if (target === "all" || target === "elf2tdg") {
   console.log(`  elf2tdg ${path.join(paths.cargoTarget, "release", bin("elf2tdg"))}`);
