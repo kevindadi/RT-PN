@@ -1,8 +1,8 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::{PetriNet, StateGraph};
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GraphNode {
     pub id: String,
     pub kind: String,
@@ -11,14 +11,14 @@ pub struct GraphNode {
     pub shape: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GraphEdge {
     pub from: usize,
     pub to: usize,
     pub label: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Graph {
     pub title: String,
     pub nodes: Vec<GraphNode>,

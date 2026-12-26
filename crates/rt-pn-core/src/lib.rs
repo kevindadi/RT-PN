@@ -5,6 +5,7 @@ pub mod engine;
 pub mod graph;
 pub mod layout;
 pub mod model;
+pub mod project;
 pub mod simulator;
 pub mod system_model;
 pub mod triage;
@@ -14,12 +15,12 @@ pub mod workspace;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::graph::Graph;
 use crate::model::AnalysisResult;
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TraceStep {
     pub state: String,
     pub transition: String,
@@ -166,6 +167,123 @@ pub fn deadlock_trace(result: &AnalysisResult) -> Option<(Vec<TraceStep>, Graph)
         steps,
         Graph::from_records("Deadlock counterexample", records, edges),
     ))
+}
+
+/// Shortest path in the SCG from `s0` to a specific vertex index.
+pub fn shortest_path_to_state(result: &AnalysisResult, target_pos: usize) -> Vec<TraceStep> {
+    let n = result.scg.nodes.len();
+    if n == 0 || target_pos >= n {
+        return Vec::new();
+    }
+    let start = result
+        .scg
+        .nodes
+        .iter()
+        .position(|node| node.index == 0)
+        .unwrap_or(0);
+    let mut adj: Vec<Vec<(usize, String)>> = vec![Vec::new(); n];
+    for edge in &result.scg.edges {
+        if edge.from < n && edge.to < n {
+            adj[edge.from].push((edge.to, edge.label.clone()));
+        }
+    }
+    let mut parent: Vec<Option<(usize, String)>> = vec![None; n];
+    let mut visited = vec![false; n];
+    let mut q = VecDeque::new();
+    visited[start] = true;
+    q.push_back(start);
+    while let Some(pos) = q.pop_front() {
+        if pos == target_pos {
+            break;
+        }
+        for (next, label) in &adj[pos] {
+            if !visited[*next] {
+                visited[*next] = true;
+                parent[*next] = Some((pos, label.clone()));
+                q.push_back(*next);
+            }
+        }
+    }
+    if !visited[target_pos] {
+        return Vec::new();
+    }
+    let mut path = Vec::new();
+    let mut cur = target_pos;
+    loop {
+        path.push(cur);
+        match &parent[cur] {
+            Some((prev, _)) => cur = *prev,
+            None => break,
+        }
+    }
+    path.reverse();
+    path.iter()
+        .enumerate()
+        .map(|(offset, &pos)| {
+            let node = &result.scg.nodes[pos];
+            TraceStep {
+                state: if node.id.is_empty() {
+                    format!("s{}", node.index)
+                } else {
+                    node.id.clone()
+                },
+                transition: if offset == 0 {
+                    String::new()
+                } else {
+                    parent[pos]
+                        .as_ref()
+                        .map(|(_, l)| l.replace('\n', " "))
+                        .unwrap_or_default()
+                },
+                marking: node.marking.replace('\n', " "),
+                active: node.active.replace('\n', " "),
+                elapsed: node.elapsed.clone(),
+            }
+        })
+        .collect()
+}
+
+/// Representative shortest path from `s0` to the deepest reachable state class (capped at 40 steps).
+pub fn shortest_path_to_deepest_state(result: &AnalysisResult) -> Vec<TraceStep> {
+    let n = result.scg.nodes.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let start = result
+        .scg
+        .nodes
+        .iter()
+        .position(|node| node.index == 0)
+        .unwrap_or(0);
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for edge in &result.scg.edges {
+        if edge.from < n && edge.to < n {
+            adj[edge.from].push(edge.to);
+        }
+    }
+    let mut dist = vec![usize::MAX; n];
+    let mut q = VecDeque::new();
+    dist[start] = 0;
+    q.push_back(start);
+    let mut best = start;
+    let mut best_d = 0usize;
+    while let Some(pos) = q.pop_front() {
+        let d = dist[pos];
+        if d > best_d && d <= 40 {
+            best_d = d;
+            best = pos;
+        }
+        if d >= 40 {
+            continue;
+        }
+        for &next in &adj[pos] {
+            if dist[next] == usize::MAX {
+                dist[next] = d + 1;
+                q.push_back(next);
+            }
+        }
+    }
+    shortest_path_to_state(result, best)
 }
 
 fn probe_version(path: &Path) -> Option<String> {

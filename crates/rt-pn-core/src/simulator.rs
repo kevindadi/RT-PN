@@ -416,6 +416,115 @@ impl ScgSimulator {
             last_fired_transition: curr.via_transition.clone(),
         }
     }
+    /// Step directly along the shortest SCG BFS path from `s0` to `target_vertex`.
+    pub fn load_shortest_path_to(&mut self, target_vertex: usize) -> usize {
+        if target_vertex >= self.scg.nodes.len() {
+            return 0;
+        }
+        let n = self.scg.nodes.len();
+        let start = self.history.first().map(|h| h.vertex).unwrap_or(0);
+        let mut parent: Vec<Option<(usize, usize)>> = vec![None; n];
+        let mut visited = vec![false; n];
+        let mut q = std::collections::VecDeque::new();
+        visited[start] = true;
+        q.push_back(start);
+        while let Some(v) = q.pop_front() {
+            if v == target_vertex {
+                break;
+            }
+            for &edge_idx in &self.out_edges[v] {
+                let next = self.scg.edges[edge_idx].to;
+                if next < n && !visited[next] {
+                    visited[next] = true;
+                    parent[next] = Some((v, edge_idx));
+                    q.push_back(next);
+                }
+            }
+        }
+        if !visited[target_vertex] {
+            return 0;
+        }
+        let mut edge_path = Vec::new();
+        let mut cur = target_vertex;
+        while let Some((prev, eidx)) = parent[cur] {
+            edge_path.push(eidx);
+            cur = prev;
+        }
+        edge_path.reverse();
+        self.reset();
+        let mut fired = 0;
+        for eidx in edge_path {
+            if self.fire_edge(eidx) {
+                fired += 1;
+            }
+        }
+        self.cursor = 0;
+        fired
+    }
+
+    pub fn scg_node_labels(&self) -> Vec<(usize, String)> {
+        self.scg
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(idx, n)| {
+                let id = if n.id.is_empty() {
+                    format!("S{}", n.index)
+                } else {
+                    n.id.clone()
+                };
+                (idx, format!("{id} (t={})", n.elapsed))
+            })
+            .collect()
+    }
+
+    /// Export the current trace history as `TraceStep` records for HTML/JSON export.
+    pub fn export_trace_steps(&self) -> Vec<crate::TraceStep> {
+        self.history
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let n = &self.scg.nodes[entry.vertex];
+                crate::TraceStep {
+                    state: if n.id.is_empty() {
+                        format!("S{}", n.index)
+                    } else {
+                        n.id.clone()
+                    },
+                    transition: if i == 0 {
+                        String::new()
+                    } else {
+                        entry.via_transition.clone().unwrap_or_default()
+                    },
+                    marking: n.marking.clone(),
+                    active: n.active.clone(),
+                    elapsed: n.elapsed.clone(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Human-readable semantic event classification matching the legacy replay banner.
+pub fn semantic_event_description(transition: &str, is_initial: bool, is_deadlock: bool) -> String {
+    if is_deadlock {
+        return format!("Deadlock reached after `{transition}` — no further enabled transitions.");
+    }
+    if is_initial || transition.is_empty() || transition == "INIT" {
+        return "Initial state class — initial job markings active.".to_string();
+    }
+    let lower = transition.to_ascii_lowercase();
+    if lower.contains("acq") || lower.contains("lock") && !lower.contains("rel") && !lower.contains("unlock") {
+        format!("Lock acquisition event: `{transition}`")
+    } else if lower.contains("rel") || lower.contains("unlock") {
+        format!("Lock release event: `{transition}`")
+    } else if lower.contains("end") || lower.contains("done") || lower.contains("finish") || lower.contains("complete") {
+        format!("Job completion event: `{transition}`")
+    } else if lower.contains("start") || lower.contains("release") || lower.contains("dispatch") || lower.contains("arr") {
+        format!("Task release / dispatch event: `{transition}`")
+    } else {
+        format!("Transition fired: `{transition}`")
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1088,6 +1197,62 @@ fn extract_witnesses(result: &AnalysisResult) -> Vec<WitnessSpec> {
                         id: format!("wcrt:{name}"),
                         label: format!("WCRT witness: {name} ({} steps)", transitions.len()),
                         kind: "wcrt".to_string(),
+                        transitions,
+                    });
+                }
+            }
+            // Periodic non-completion lasso witness (prefix + cycle)
+            if let Some(cert) = task.get("periodic_non_completion") {
+                let mut transitions = Vec::new();
+                for key in ["prefix", "cycle"] {
+                    if let Some(arr) = cert.get(key).and_then(|v| v.as_array()) {
+                        for step in arr {
+                            if let Some(t) = step.get("transition").and_then(|v| v.as_str()) {
+                                let d = step.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                transitions.push((t.to_string(), d));
+                            }
+                        }
+                    }
+                }
+                if !transitions.is_empty() {
+                    out.push(WitnessSpec {
+                        id: format!("noncomp:{name}"),
+                        label: format!("Periodic non-completion: {name} ({} steps)", transitions.len()),
+                        kind: "noncomp".to_string(),
+                        transitions,
+                    });
+                }
+            }
+        }
+    }
+    // End-to-end chain WCRT witnesses
+    if let Some(chains) = result.metrics.get("chains").and_then(|v| v.as_array()) {
+        for chain in chains {
+            let Some(cid) = chain
+                .get("id")
+                .or_else(|| chain.get("name"))
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+            if let Some(trace) = chain
+                .get("worst_case_trace")
+                .or_else(|| chain.get("trace"))
+                .and_then(|v| v.as_array())
+            {
+                let transitions: Vec<(String, f64)> = trace
+                    .iter()
+                    .filter_map(|step| {
+                        let t = step.get("transition")?.as_str()?.to_string();
+                        let d = step.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        Some((t, d))
+                    })
+                    .collect();
+                if !transitions.is_empty() {
+                    out.push(WitnessSpec {
+                        id: format!("chain:{cid}"),
+                        label: format!("Chain WCRT: {cid} ({} steps)", transitions.len()),
+                        kind: "chain".to_string(),
                         transitions,
                     });
                 }

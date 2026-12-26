@@ -40,25 +40,38 @@ pub struct BinaryOptions {
 }
 
 /// Static-analysis summaries produced by the active board profile.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BinaryAnalysis {
+    #[serde(default)]
     pub model: Value,
+    #[serde(default)]
     pub profile: Value,
+    #[serde(default)]
     pub wcet: Option<Value>,
+    #[serde(default)]
     pub cache: Option<Value>,
+    #[serde(default)]
     pub data_cache: Option<Value>,
+    #[serde(default)]
     pub data_memory: Option<Value>,
+    #[serde(default)]
     pub branch_prediction: Option<Value>,
+    #[serde(default)]
     pub multicore: Option<Value>,
+    #[serde(default)]
     pub system_model: Option<Value>,
+    #[serde(default)]
     pub caveats: Vec<String>,
 }
 
 /// Instruction-class coverage derived from the analyzed CFG.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BinaryCoverage {
+    #[serde(default)]
     pub total_instructions: usize,
+    #[serde(default)]
     pub classes: Vec<Value>,
+    #[serde(default)]
     pub unknown_mnemonics: usize,
 }
 
@@ -132,32 +145,57 @@ fn coverage(cfg: &Value, timing: &Value) -> BinaryCoverage {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ElfWorkflow {
+    #[serde(default)]
     pub elf_path: PathBuf,
+    #[serde(default)]
     pub file_size: u64,
+    #[serde(default)]
     pub artifacts_dir: PathBuf,
+    #[serde(default)]
     pub elf_view: String,
+    #[serde(default)]
     pub elf_mermaid: String,
+    #[serde(default)]
     pub cfg_text: String,
+    #[serde(default)]
     pub cfg_svg: String,
+    #[serde(default)]
     pub cfg_graph: Option<Graph>,
+    #[serde(default)]
     pub functions: usize,
+    #[serde(default)]
     pub blocks: usize,
+    #[serde(default)]
     pub calls: usize,
+    #[serde(default)]
     pub diagnostics: usize,
+    #[serde(default)]
     pub artifacts: Vec<String>,
+    #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default)]
     pub schema: String,
+    #[serde(default)]
     pub image: Value,
+    #[serde(default)]
     pub timing: Value,
+    #[serde(default)]
     pub roots: Vec<Value>,
+    #[serde(default)]
     pub concurrency: Vec<Value>,
+    #[serde(default)]
     pub locks: Vec<Value>,
+    #[serde(default)]
     pub function_rows: Vec<Value>,
+    #[serde(default)]
     pub cfg_diagnostics: Vec<Value>,
+    #[serde(default)]
     pub caveats: Vec<String>,
+    #[serde(default)]
     pub analysis: BinaryAnalysis,
+    #[serde(default)]
     pub coverage: BinaryCoverage,
 }
 
@@ -1797,6 +1835,1042 @@ pub fn promote_candidates_to_model(
     let mut model = SystemModel {
         name: format!("{stem}_system"),
         cores: candidates.cores.max(1),
+        cores_per_cpu: 1,
+        time_unit: "cycles".to_string(),
+        policy: if locks.is_empty() {
+            "fixed_prior_with_resume".to_string()
+        } else {
+            "pip".to_string()
+        },
+        task_place_capacity: 1,
+        tasks,
+        locks,
+        edges,
+        origin: ModelOrigin {
+            kind: "elf".to_string(),
+            path: candidates.elf_path.clone(),
+            sha256: candidates.profile_sha256.clone(),
+        },
+        ..Default::default()
+    };
+    normalize_model(&mut model);
+    model
+}
+
+// ---------------------------------------------------------------------------
+// Managed Hardware Profile Configurator, Staging, A/B Profile Compare & Mapping
+// ---------------------------------------------------------------------------
+
+pub const CPU_MODELS: [&str; 13] = [
+    "cortex-m0",
+    "cortex-m0plus",
+    "cortex-m3",
+    "cortex-m4",
+    "cortex-m7",
+    "cortex-m33",
+    "riscv32",
+    "riscv32-bounded",
+    "riscv64",
+    "riscv64-bounded",
+    "aarch64",
+    "aarch64-bounded",
+    "x86-64",
+];
+
+pub const INSTRUCTION_CLASSES: [&str; 13] = [
+    "alu",
+    "load",
+    "store",
+    "push-pop",
+    "ldm-stm",
+    "branch",
+    "call",
+    "return",
+    "multiply",
+    "divide",
+    "barrier",
+    "nop",
+    "other",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopBoundRow {
+    pub header: String,
+    pub bound: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryRegionRow {
+    pub name: String,
+    pub kind: String, // "flash" | "ram" | "peripheral"
+    pub start: String,
+    pub size: String,
+    pub executable: bool,
+    pub fetch_wait: u32,
+    pub read_wait: u32,
+    pub write_wait: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstructionCostOverride {
+    pub kind: String, // "class" | "mnemonic"
+    pub selector: String,
+    pub min: u32,
+    pub max: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HardwareConfigMode {
+    Managed,
+    External,
+}
+
+impl Default for HardwareConfigMode {
+    fn default() -> Self {
+        Self::Managed
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickPresetId {
+    M4Quick,
+    M7Cache,
+    RiscvQuick,
+    Aarch64Quick,
+    X86Quick,
+}
+
+impl QuickPresetId {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::M4Quick => "ARM Cortex-M4 Standard MCU (168 MHz)",
+            Self::M7Cache => "ARM Cortex-M7 High-Performance MCU (216 MHz + I/D-Cache)",
+            Self::RiscvQuick => "RISC-V 32 Embedded Core (100 MHz)",
+            Self::Aarch64Quick => "ARM AArch64 64-bit Core (1.0 GHz)",
+            Self::X86Quick => "x86-64 General-Purpose Core (3.0 GHz)",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::M4Quick => "Cortex-M4 · 168 MHz",
+            Self::M7Cache => "Cortex-M7 · 216 MHz + Cache",
+            Self::RiscvQuick => "RISC-V 32 · 100 MHz",
+            Self::Aarch64Quick => "AArch64 · 1.0 GHz",
+            Self::X86Quick => "x86-64 · 3.0 GHz",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareSetupState {
+    pub mode: HardwareConfigMode,
+    pub profile_name: String,
+    pub cpu: String,
+    pub core_mhz: f64,
+    pub external_profile_path: String,
+    pub path_analysis: String, // "" | "longest-path" | "ipet"
+    pub require_safe: bool,
+    pub flowfacts: Vec<String>,
+    pub enable_wcet: bool,
+    pub default_loop_bound: u32,
+    pub bound_nonterminating: bool,
+    pub loop_bounds: Vec<LoopBoundRow>,
+    pub enable_pipeline: bool,
+    pub enable_icache: bool,
+    pub icache_size: u32,
+    pub icache_penalty: u32,
+    pub enable_dcache: bool,
+    pub dcache_size: u32,
+    pub dcache_penalty: u32,
+    pub branch_model: String, // "none" | "btfn" | "bimodal" | "static-not-taken" | "static-taken"
+    pub branch_penalty: u32,
+    pub enable_multicore: bool,
+    pub mc_cores: u32,
+    pub mc_core_id: u32,
+    pub mc_fetch_cycles: u32,
+    pub mc_read_cycles: u32,
+    pub mc_write_cycles: u32,
+    pub regions: Vec<MemoryRegionRow>,
+    pub instruction_overrides: Vec<InstructionCostOverride>,
+}
+
+pub fn default_cortex_m_regions() -> Vec<MemoryRegionRow> {
+    vec![
+        MemoryRegionRow {
+            name: "flash".to_string(),
+            kind: "flash".to_string(),
+            start: "0x08000000".to_string(),
+            size: "0x00200000".to_string(),
+            executable: true,
+            fetch_wait: 2,
+            read_wait: 2,
+            write_wait: 0,
+        },
+        MemoryRegionRow {
+            name: "sram".to_string(),
+            kind: "ram".to_string(),
+            start: "0x20000000".to_string(),
+            size: "0x00080000".to_string(),
+            executable: false,
+            fetch_wait: 0,
+            read_wait: 0,
+            write_wait: 0,
+        },
+    ]
+}
+
+pub fn default_generic_regions() -> Vec<MemoryRegionRow> {
+    vec![MemoryRegionRow {
+        name: "code_ram".to_string(),
+        kind: "ram".to_string(),
+        start: "0x00000000".to_string(),
+        size: "0x80000000".to_string(),
+        executable: true,
+        fetch_wait: 0,
+        read_wait: 0,
+        write_wait: 0,
+    }]
+}
+
+impl Default for HardwareSetupState {
+    fn default() -> Self {
+        Self {
+            mode: HardwareConfigMode::Managed,
+            profile_name: "target-board".to_string(),
+            cpu: String::new(),
+            core_mhz: 168.0,
+            external_profile_path: String::new(),
+            path_analysis: "longest-path".to_string(),
+            require_safe: false,
+            flowfacts: Vec::new(),
+            enable_wcet: true,
+            default_loop_bound: 8,
+            bound_nonterminating: true,
+            loop_bounds: Vec::new(),
+            enable_pipeline: false,
+            enable_icache: false,
+            icache_size: 16384,
+            icache_penalty: 20,
+            enable_dcache: false,
+            dcache_size: 16384,
+            dcache_penalty: 20,
+            branch_model: "none".to_string(),
+            branch_penalty: 3,
+            enable_multicore: false,
+            mc_cores: 2,
+            mc_core_id: 0,
+            mc_fetch_cycles: 2,
+            mc_read_cycles: 4,
+            mc_write_cycles: 4,
+            regions: default_cortex_m_regions(),
+            instruction_overrides: Vec::new(),
+        }
+    }
+}
+
+pub fn recommended_presets_for_arch(arch_raw: &str) -> Vec<QuickPresetId> {
+    let arch = arch_raw.to_ascii_lowercase();
+    if arch.contains("thumb") || (arch.contains("arm") && !arch.contains("aarch64")) {
+        vec![QuickPresetId::M4Quick, QuickPresetId::M7Cache]
+    } else if arch.contains("riscv") {
+        vec![QuickPresetId::RiscvQuick]
+    } else if arch.contains("aarch64") {
+        vec![QuickPresetId::Aarch64Quick]
+    } else if arch.contains("x86") {
+        vec![QuickPresetId::X86Quick]
+    } else {
+        vec![
+            QuickPresetId::M4Quick,
+            QuickPresetId::M7Cache,
+            QuickPresetId::RiscvQuick,
+            QuickPresetId::Aarch64Quick,
+        ]
+    }
+}
+
+pub fn apply_quick_preset(base: &HardwareSetupState, preset: QuickPresetId) -> HardwareSetupState {
+    let mut next = base.clone();
+    next.mode = HardwareConfigMode::Managed;
+    next.enable_wcet = true;
+    next.default_loop_bound = 8;
+    next.bound_nonterminating = true;
+    match preset {
+        QuickPresetId::M4Quick => {
+            next.profile_name = "cortex-m4-168mhz".to_string();
+            next.cpu = "cortex-m4".to_string();
+            next.core_mhz = 168.0;
+            next.enable_pipeline = true;
+            next.enable_icache = false;
+            next.enable_dcache = false;
+            next.branch_model = "btfn".to_string();
+            next.branch_penalty = 3;
+            next.regions = default_cortex_m_regions();
+        }
+        QuickPresetId::M7Cache => {
+            next.profile_name = "cortex-m7-216mhz-cache".to_string();
+            next.cpu = "cortex-m7".to_string();
+            next.core_mhz = 216.0;
+            next.enable_pipeline = false;
+            next.enable_icache = true;
+            next.icache_size = 16384;
+            next.icache_penalty = 20;
+            next.enable_dcache = true;
+            next.dcache_size = 16384;
+            next.dcache_penalty = 20;
+            next.branch_model = "bimodal".to_string();
+            next.branch_penalty = 4;
+            next.regions = vec![
+                MemoryRegionRow {
+                    name: "flash".to_string(),
+                    kind: "flash".to_string(),
+                    start: "0x08000000".to_string(),
+                    size: "0x00200000".to_string(),
+                    executable: true,
+                    fetch_wait: 0,
+                    read_wait: 0,
+                    write_wait: 0,
+                },
+                MemoryRegionRow {
+                    name: "sram".to_string(),
+                    kind: "ram".to_string(),
+                    start: "0x20000000".to_string(),
+                    size: "0x00080000".to_string(),
+                    executable: false,
+                    fetch_wait: 0,
+                    read_wait: 0,
+                    write_wait: 0,
+                },
+            ];
+        }
+        QuickPresetId::RiscvQuick => {
+            next.profile_name = "riscv32-100mhz".to_string();
+            next.cpu = "riscv32-bounded".to_string();
+            next.core_mhz = 100.0;
+            next.enable_pipeline = false;
+            next.enable_icache = false;
+            next.enable_dcache = false;
+            next.branch_model = "btfn".to_string();
+            next.branch_penalty = 2;
+            next.regions = default_generic_regions();
+        }
+        QuickPresetId::Aarch64Quick => {
+            next.profile_name = "aarch64-1ghz".to_string();
+            next.cpu = "aarch64-bounded".to_string();
+            next.core_mhz = 1000.0;
+            next.enable_pipeline = false;
+            next.enable_icache = true;
+            next.icache_size = 32768;
+            next.icache_penalty = 24;
+            next.enable_dcache = true;
+            next.dcache_size = 32768;
+            next.dcache_penalty = 24;
+            next.branch_model = "bimodal".to_string();
+            next.branch_penalty = 6;
+            next.regions = default_generic_regions();
+        }
+        QuickPresetId::X86Quick => {
+            next.profile_name = "x86-64-3ghz".to_string();
+            next.cpu = "x86-64".to_string();
+            next.core_mhz = 3000.0;
+            next.enable_pipeline = false;
+            next.enable_icache = false;
+            next.enable_dcache = false;
+            next.branch_model = "none".to_string();
+            next.regions = Vec::new();
+        }
+    }
+    next
+}
+
+pub fn normalize_hex_address(addr: &str) -> String {
+    let clean = addr.trim().replace('_', "");
+    if clean.is_empty() {
+        return "0x0".to_string();
+    }
+    if clean.starts_with("0x") || clean.starts_with("0X") {
+        clean
+    } else {
+        format!("0x{clean}")
+    }
+}
+
+pub fn parse_freq_to_mhz(freq: &str) -> Option<f64> {
+    let clean = freq.trim().to_ascii_lowercase();
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some(v) = clean.strip_suffix("ghz") {
+        let n: f64 = v.trim().parse().ok()?;
+        return (n.is_finite() && n > 0.0).then_some(n * 1000.0);
+    }
+    if let Some(v) = clean.strip_suffix("mhz") {
+        let n: f64 = v.trim().parse().ok()?;
+        return (n.is_finite() && n > 0.0).then_some(n);
+    }
+    if let Some(v) = clean.strip_suffix("khz") {
+        let n: f64 = v.trim().parse().ok()?;
+        return (n.is_finite() && n > 0.0).then_some(n / 1000.0);
+    }
+    let raw: f64 = clean.parse().ok()?;
+    if raw.is_finite() && raw > 0.0 {
+        Some(if raw >= 1_000_000.0 { raw / 1_000_000.0 } else { raw })
+    } else {
+        None
+    }
+}
+
+pub fn build_hardware_profile_toml(setup: &HardwareSetupState) -> String {
+    let cpu = setup.cpu.trim();
+    if cpu.is_empty() {
+        return String::new();
+    }
+    let raw_name = if setup.profile_name.trim().is_empty() {
+        "target-board"
+    } else {
+        setup.profile_name.trim()
+    };
+    let safe_id: String = raw_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+        .collect();
+    let hz = ((setup.core_mhz.max(0.001)) * 1_000_000.0).round().max(1_000.0) as u64;
+
+    let mut lines: Vec<String> = vec![
+        "schema_version = 2".to_string(),
+        format!("id = \"board:{safe_id}\""),
+        format!("name = \"{}\"", raw_name.replace('"', "'")),
+        format!("cpu = \"{cpu}\""),
+        String::new(),
+        "[clocks.core]".to_string(),
+        format!("hz = {hz}"),
+        String::new(),
+    ];
+
+    for r in &setup.regions {
+        let name = r.name.trim().replace('"', "");
+        if name.is_empty() {
+            continue;
+        }
+        lines.push("[[memory]]".to_string());
+        lines.push(format!("name = \"{name}\""));
+        lines.push(format!("kind = \"{}\"", r.kind));
+        lines.push(format!("start = {}", normalize_hex_address(&r.start)));
+        lines.push(format!("size = {}", normalize_hex_address(&r.size)));
+        lines.push(format!("executable = {}", r.executable));
+        lines.push(format!("fetch_wait_states = {}", r.fetch_wait));
+        lines.push(format!("data_read_wait_states = {}", r.read_wait));
+        lines.push(format!("data_write_wait_states = {}", r.write_wait));
+        lines.push(String::new());
+    }
+
+    for ov in &setup.instruction_overrides {
+        let sel = ov.selector.trim().to_ascii_lowercase();
+        if sel.is_empty() {
+            continue;
+        }
+        let lo = ov.min;
+        let hi = ov.max.max(lo);
+        lines.push("[[instruction_costs]]".to_string());
+        if ov.kind == "mnemonic" {
+            lines.push(format!("mnemonic = \"{sel}\""));
+        } else {
+            lines.push(format!("class = \"{sel}\""));
+        }
+        lines.push(format!("cycles = {{ min = {lo}, max = {hi} }}"));
+        lines.push(String::new());
+    }
+
+    if setup.enable_pipeline && cpu == "cortex-m4" {
+        lines.push("[pipeline]".to_string());
+        lines.push("issue_width = 1".to_string());
+        lines.push("branch_penalty = { min = 1, max = 3 }".to_string());
+        lines.push(String::new());
+    }
+
+    if setup.enable_icache {
+        lines.push("[instruction_cache]".to_string());
+        lines.push(format!("size = {}", setup.icache_size.max(256)));
+        lines.push("line_bytes = 32".to_string());
+        lines.push("ways = 4".to_string());
+        lines.push(format!("miss_penalty = {}", setup.icache_penalty.max(1)));
+        lines.push(String::new());
+    }
+
+    if setup.enable_dcache {
+        lines.push("[data_cache]".to_string());
+        lines.push(format!("size = {}", setup.dcache_size.max(256)));
+        lines.push("line_bytes = 32".to_string());
+        lines.push("ways = 4".to_string());
+        lines.push(format!("miss_penalty = {}", setup.dcache_penalty.max(1)));
+        lines.push(String::new());
+    }
+
+    if setup.branch_model != "none" && !setup.branch_model.is_empty() {
+        lines.push("[branch_prediction]".to_string());
+        lines.push(format!("model = \"{}\"", setup.branch_model));
+        lines.push(format!("mispredict_penalty = {}", setup.branch_penalty.max(1)));
+        lines.push(String::new());
+    }
+
+    if setup.enable_multicore {
+        let total = setup.mc_cores.max(2);
+        let cid = setup.mc_core_id.min(total - 1);
+        lines.push("[multicore]".to_string());
+        lines.push("model = \"access-budget\"".to_string());
+        lines.push(format!("cores = {total}"));
+        lines.push(format!("core_id = {cid}"));
+        lines.push(format!(
+            "instruction_fetch_interference_cycles = {}",
+            setup.mc_fetch_cycles
+        ));
+        lines.push(format!(
+            "data_read_interference_cycles = {}",
+            setup.mc_read_cycles
+        ));
+        lines.push(format!(
+            "data_write_interference_cycles = {}",
+            setup.mc_write_cycles
+        ));
+        lines.push(String::new());
+    }
+
+    if setup.enable_wcet || !setup.loop_bounds.is_empty() {
+        lines.push("[wcet]".to_string());
+        lines.push("auto_loop_bounds = true".to_string());
+        lines.push(format!(
+            "default_loop_bound = {}",
+            setup.default_loop_bound.max(1)
+        ));
+        lines.push(format!(
+            "bound_nonterminating_loops = {}",
+            setup.bound_nonterminating
+        ));
+        lines.push("max_states = 20000".to_string());
+        lines.push(String::new());
+        for lb in &setup.loop_bounds {
+            if lb.header.trim().is_empty() {
+                continue;
+            }
+            lines.push("[[wcet.loop_bounds]]".to_string());
+            lines.push(format!("header = {}", normalize_hex_address(&lb.header)));
+            lines.push(format!("bound = {}", lb.bound.max(1)));
+            lines.push(String::new());
+        }
+    }
+
+    lines.join("\n")
+}
+
+pub fn stage_board_profile(name: &str, contents: &str) -> Result<String, String> {
+    use std::hash::{Hash, Hasher};
+    let base = crate::cli::artifact_directory()?;
+    let dir = base.join("managed-profiles");
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("cannot create managed-profiles directory: {e}"))?;
+    let safe_name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+        .collect();
+    let stem = safe_name.trim_matches('-');
+    let stem = if stem.is_empty() { "managed-board" } else { stem };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    contents.hash(&mut hasher);
+    let digest = hasher.finish();
+    let target = dir.join(format!("{stem}-{digest:016x}.toml"));
+    fs::write(&target, contents)
+        .map_err(|e| format!("cannot write managed board profile {}: {e}", target.display()))?;
+    Ok(target.display().to_string())
+}
+
+pub fn hardware_setup_from_options(
+    options: &BinaryOptions,
+    profiles: &[crate::BinaryProfile],
+) -> HardwareSetupState {
+    let mut setup = HardwareSetupState::default();
+    let freq_mhz = options
+        .freq
+        .as_deref()
+        .and_then(parse_freq_to_mhz)
+        .unwrap_or(setup.core_mhz);
+    setup.core_mhz = freq_mhz;
+    setup.path_analysis = match options.path_analysis.as_deref() {
+        Some("ipet") => "ipet".to_string(),
+        _ => "longest-path".to_string(),
+    };
+    setup.require_safe = options.require_safe;
+    setup.flowfacts = options.flowfacts.clone();
+
+    if let Some(bp) = options.board_profile.as_deref().filter(|s| !s.trim().is_empty()) {
+        let matched = profiles.iter().find(|p| p.path == bp);
+        setup.mode = HardwareConfigMode::External;
+        setup.external_profile_path = bp.to_string();
+        setup.cpu = options
+            .cpu
+            .clone()
+            .or_else(|| matched.and_then(|p| p.cpu.clone()))
+            .unwrap_or_default();
+    } else {
+        setup.mode = HardwareConfigMode::Managed;
+        setup.cpu = options.cpu.clone().unwrap_or_default();
+    }
+    setup
+}
+
+/// Compile `HardwareSetupState` into concrete `BinaryOptions`, staging a managed
+/// `.toml` profile (or merging inline loop bounds onto an external `.toml`) when needed.
+pub fn resolve_binary_options_from_setup(
+    setup: &HardwareSetupState,
+    profiles: &[crate::BinaryProfile],
+) -> Result<BinaryOptions, String> {
+    let effective_solver = if setup.require_safe {
+        Some("ipet".to_string())
+    } else if !setup.path_analysis.trim().is_empty() {
+        Some(setup.path_analysis.trim().to_string())
+    } else {
+        None
+    };
+
+    if setup.mode == HardwareConfigMode::External {
+        let ext_path = setup.external_profile_path.trim();
+        let matched = profiles.iter().find(|p| p.path == ext_path);
+        let resolved_cpu = matched
+            .and_then(|p| p.cpu.clone())
+            .or_else(|| (!setup.cpu.trim().is_empty()).then(|| setup.cpu.trim().to_string()));
+
+        if !ext_path.is_empty() && !setup.loop_bounds.is_empty() {
+            if let Ok(raw) = fs::read_to_string(ext_path) {
+                let has_wcet_header = raw.lines().any(|l| l.trim() == "[wcet]");
+                let mut extra = vec![String::new()];
+                if !has_wcet_header {
+                    extra.push("[wcet]".to_string());
+                    extra.push(format!(
+                        "default_loop_bound = {}",
+                        setup.default_loop_bound.max(1)
+                    ));
+                    extra.push(format!(
+                        "bound_nonterminating_loops = {}",
+                        setup.bound_nonterminating
+                    ));
+                    extra.push(String::new());
+                }
+                for lb in &setup.loop_bounds {
+                    if lb.header.trim().is_empty() {
+                        continue;
+                    }
+                    extra.push("[[wcet.loop_bounds]]".to_string());
+                    extra.push(format!("header = {}", normalize_hex_address(&lb.header)));
+                    extra.push(format!("bound = {}", lb.bound.max(1)));
+                    extra.push(String::new());
+                }
+                let merged = format!("{raw}\n{}", extra.join("\n"));
+                let staged = stage_board_profile("external-with-loops", &merged)?;
+                return Ok(BinaryOptions {
+                    cpu: resolved_cpu,
+                    board_profile: Some(staged),
+                    freq: (setup.core_mhz > 0.0).then(|| format!("{}MHz", setup.core_mhz)),
+                    path_analysis: effective_solver,
+                    flowfacts: setup.flowfacts.clone(),
+                    require_safe: setup.require_safe,
+                });
+            }
+        }
+
+        return Ok(BinaryOptions {
+            cpu: resolved_cpu,
+            board_profile: (!ext_path.is_empty()).then(|| ext_path.to_string()),
+            freq: (ext_path.is_empty() && setup.core_mhz > 0.0)
+                .then(|| format!("{}MHz", setup.core_mhz)),
+            path_analysis: effective_solver,
+            flowfacts: setup.flowfacts.clone(),
+            require_safe: setup.require_safe,
+        });
+    }
+
+    let cpu = setup.cpu.trim();
+    if cpu.is_empty() {
+        return Ok(BinaryOptions {
+            flowfacts: setup.flowfacts.clone(),
+            ..Default::default()
+        });
+    }
+
+    let toml = build_hardware_profile_toml(setup);
+    let board_profile = if !toml.is_empty() {
+        let name = if setup.profile_name.trim().is_empty() {
+            cpu
+        } else {
+            setup.profile_name.trim()
+        };
+        Some(stage_board_profile(name, &toml)?)
+    } else {
+        None
+    };
+
+    Ok(BinaryOptions {
+        cpu: Some(cpu.to_string()),
+        board_profile,
+        freq: (setup.core_mhz > 0.0).then(|| format!("{}MHz", setup.core_mhz)),
+        path_analysis: effective_solver,
+        flowfacts: setup.flowfacts.clone(),
+        require_safe: setup.require_safe,
+    })
+}
+
+/// Run two `BinaryOptions` configurations against the same ELF in parallel for A/B comparison.
+pub fn compare_profiles(
+    elf: &Path,
+    opt_a: &BinaryOptions,
+    opt_b: &BinaryOptions,
+) -> Result<(ElfWorkflow, ElfWorkflow), String> {
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| analyze(elf, opt_a));
+        let b = scope.spawn(|| analyze(elf, opt_b));
+        let res_a = a
+            .join()
+            .map_err(|_| "profile A worker panicked".to_string())??;
+        let res_b = b
+            .join()
+            .map_err(|_| "profile B worker panicked".to_string())??;
+        Ok((res_a, res_b))
+    })
+}
+
+/// Editable candidate row used in Step 4 Task Mapping Wizard before promotion.
+#[derive(Clone, Debug)]
+pub struct TaskMappingRootDraft {
+    pub include: bool,
+    pub task_id: String,
+    pub entry_name: String,
+    pub function_id: Option<String>,
+    pub address: Option<String>,
+    pub root_kind: String,
+    pub irq_number: Option<i32>,
+    pub vector: Option<u32>,
+    pub bcet_cycles: Option<f64>,
+    pub wcet_cycles: f64,
+    pub status: String,
+    pub activation_kind: String, // "periodic" | "aperiodic" | "normal" | "interrupt"
+    pub core: i64,
+    pub priority: i64,
+    pub period_display: f64,
+    pub deadline_display: f64,
+    pub locks_csv: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskMappingEdgeDraft {
+    pub include: bool,
+    pub kind: String,
+    pub from_function: String,
+    pub to_function: String,
+    pub runtime_api: String,
+    pub confidence: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MappingTimeUnit {
+    Ms,
+    Us,
+    Cycles,
+}
+
+impl MappingTimeUnit {
+    pub fn to_cycles(self, value: f64, freq_hz: Option<f64>) -> f64 {
+        let hz = freq_hz.unwrap_or(0.0);
+        match self {
+            Self::Cycles => value.max(1.0).round(),
+            Self::Us if hz > 0.0 => (value * (hz / 1_000_000.0)).max(1.0).round(),
+            Self::Ms if hz > 0.0 => (value * (hz / 1_000.0)).max(1.0).round(),
+            _ => value.max(1.0).round(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ms => "ms",
+            Self::Us => "us",
+            Self::Cycles => "cycles",
+        }
+    }
+}
+
+fn sanitize_task_id(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    while out.contains("__") {
+        out = out.replace("__", "_");
+    }
+    let trimmed = out.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        "task".to_string()
+    } else if trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        format!("t_{trimmed}")
+    } else {
+        trimmed
+    }
+}
+
+pub fn build_mapping_drafts(
+    candidates: &ElfSystemCandidates,
+    unit: MappingTimeUnit,
+) -> (Vec<TaskMappingRootDraft>, Vec<TaskMappingEdgeDraft>) {
+    let default_pd = match unit {
+        MappingTimeUnit::Ms => 10.0,
+        MappingTimeUnit::Us => 10_000.0,
+        MappingTimeUnit::Cycles => 100_000.0,
+    };
+    let cores = candidates.cores.max(1) as i64;
+    let roots = candidates
+        .tasks
+        .iter()
+        .enumerate()
+        .map(|(idx, r)| {
+            let is_isr = r.root_kind.eq_ignore_ascii_case("isr") || r.irq_number.is_some();
+            let mut lock_names: Vec<String> = Vec::new();
+            for ev in &r.lock_events {
+                if !lock_names.contains(&ev.suggested_lock) {
+                    lock_names.push(ev.suggested_lock.clone());
+                }
+            }
+            TaskMappingRootDraft {
+                include: r.included_by_default,
+                task_id: sanitize_task_id(&r.id),
+                entry_name: r.name.clone(),
+                function_id: Some(r.function_id.clone()),
+                address: (!r.address.is_empty()).then(|| r.address.clone()),
+                root_kind: r.root_kind.clone(),
+                irq_number: r.irq_number,
+                vector: r.vector_number,
+                bcet_cycles: r.bcet_cycles,
+                wcet_cycles: r.wcet_cycles.max(1.0),
+                status: r.status.clone(),
+                activation_kind: if is_isr {
+                    "interrupt".to_string()
+                } else {
+                    "periodic".to_string()
+                },
+                core: (r.core_id.max(0)) % cores,
+                priority: if is_isr {
+                    140 + (idx as i64) * 5
+                } else {
+                    100i64.saturating_sub((idx as i64) * 5).max(10)
+                },
+                period_display: default_pd,
+                deadline_display: default_pd,
+                locks_csv: lock_names.join(", "),
+            }
+        })
+        .collect();
+
+    let edges = candidates
+        .dependencies
+        .iter()
+        .map(|d| TaskMappingEdgeDraft {
+            include: true,
+            kind: d.kind.clone(),
+            from_function: d.from_function.clone(),
+            to_function: d.to_function.clone(),
+            runtime_api: d.api.clone(),
+            confidence: d.confidence.clone(),
+        })
+        .collect();
+
+    (roots, edges)
+}
+
+pub fn promote_mapping_drafts_to_model(
+    candidates: &ElfSystemCandidates,
+    roots: &[TaskMappingRootDraft],
+    edge_drafts: &[TaskMappingEdgeDraft],
+    unit: MappingTimeUnit,
+    cores: u32,
+) -> crate::system_model::SystemModel {
+    use crate::system_model::*;
+
+    let stem = Path::new(&candidates.elf_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(sanitize_task_id)
+        .unwrap_or_else(|| "firmware_system".to_string());
+
+    let mut tasks = Vec::new();
+    let mut locks_seen: BTreeSet<String> = BTreeSet::new();
+    let mut fn_to_task: HashMap<String, String> = HashMap::new();
+    let mut used_ids: BTreeSet<String> = BTreeSet::new();
+
+    for draft in roots.iter().filter(|r| r.include) {
+        let base_id = sanitize_task_id(&draft.task_id);
+        let mut id = base_id.clone();
+        let mut suffix = 2usize;
+        while used_ids.contains(&id) {
+            id = format!("{base_id}_{suffix}");
+            suffix += 1;
+        }
+        used_ids.insert(id.clone());
+        fn_to_task.insert(draft.entry_name.clone(), id.clone());
+        if let Some(fid) = &draft.function_id {
+            fn_to_task.insert(fid.clone(), id.clone());
+        }
+
+        let parsed_locks: Vec<String> = draft
+            .locks_csv
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                let clean = sanitize_task_id(s);
+                if clean.starts_with("mutex") || clean.starts_with("spin") || clean.starts_with("sem") {
+                    clean
+                } else {
+                    format!("mutex_{clean}")
+                }
+            })
+            .collect();
+        for l in &parsed_locks {
+            locks_seen.insert(l.clone());
+        }
+
+        let wcet = draft.wcet_cycles.max(1.0);
+        let bcet = draft.bcet_cycles.unwrap_or(wcet).clamp(1.0, wcet);
+        let is_isr = draft.activation_kind == "interrupt";
+        let is_periodic = draft.activation_kind == "periodic" || is_isr;
+        let period_cy = unit.to_cycles(draft.period_display, candidates.frequency_hz).max(wcet * 2.0);
+        let deadline_cy = unit.to_cycles(draft.deadline_display, candidates.frequency_hz).max(wcet);
+
+        let mut segments = Vec::with_capacity(2 * parsed_locks.len() + 1);
+        if parsed_locks.is_empty() {
+            segments.push(TimingSegment {
+                min: Some(bcet),
+                max: Some(wcet),
+                label: "exec".to_string(),
+                ..Default::default()
+            });
+        } else {
+            let n_segs = 2 * parsed_locks.len() + 1;
+            let lo_part = (bcet / n_segs as f64).max(1.0).round();
+            let hi_part = (wcet / n_segs as f64).max(lo_part).round();
+            for s_idx in 0..n_segs {
+                let label = if s_idx == 0 {
+                    format!("pre:{}", parsed_locks[0])
+                } else if s_idx == n_segs - 1 {
+                    "tail".to_string()
+                } else if s_idx == parsed_locks.len() {
+                    format!("cs:{}", parsed_locks[parsed_locks.len() - 1])
+                } else {
+                    format!("seg_{s_idx}")
+                };
+                segments.push(TimingSegment {
+                    min: Some(lo_part),
+                    max: Some(hi_part),
+                    label,
+                    ..Default::default()
+                });
+            }
+        }
+
+        tasks.push(TaskSpec {
+            id: id.clone(),
+            kind: draft.activation_kind.clone(),
+            activation: TaskActivation {
+                period: is_periodic.then_some(period_cy),
+                start: is_periodic,
+                ..Default::default()
+            },
+            deadline: Some(deadline_cy),
+            placement: TaskPlacement {
+                core: Some(draft.core.clamp(0, (cores.max(1) - 1) as i64)),
+                allowed: None,
+            },
+            priority: Some(draft.priority),
+            locks: parsed_locks.clone(),
+            segments,
+            timing: TimingSource::Elf2tdg {
+                run_id: candidates.artifact_path.clone(),
+                elf_path: Some(candidates.elf_path.clone()),
+                root: draft.entry_name.clone(),
+                function_id: draft.function_id.clone(),
+                bcet_cycles: Some(bcet),
+                wcet_cycles: wcet,
+                frequency_hz: candidates.frequency_hz,
+                status: draft.status.clone(),
+                split: if parsed_locks.is_empty() {
+                    "whole".to_string()
+                } else {
+                    "by-lock-events".to_string()
+                },
+                artifact_sha256: candidates.profile_sha256.clone(),
+            },
+            is_isr,
+            irq_priority: is_isr.then_some(draft.priority),
+            maskable: Some(true),
+            nested: Some(true),
+            irq: is_isr.then(|| TaskIrqMeta {
+                vector: draft.vector,
+                irq_number: draft.irq_number,
+            }),
+            ..Default::default()
+        });
+    }
+
+    // Group included spawn/concurrency edges by source into seq or fork
+    let mut grouped: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    for edge in edge_drafts.iter().filter(|e| e.include) {
+        let Some(src) = fn_to_task.get(&edge.from_function) else {
+            continue;
+        };
+        let Some(dst) = fn_to_task.get(&edge.to_function) else {
+            continue;
+        };
+        if src == dst {
+            continue;
+        }
+        let targets = grouped.entry(src.clone()).or_default();
+        if !targets.contains(dst) {
+            targets.push(dst.clone());
+        }
+    }
+    let mut edges = Vec::new();
+    for (idx, (src, targets)) in grouped.into_iter().enumerate() {
+        let kind = if targets.len() > 1 { "fork" } else { "seq" };
+        edges.push(DependencySpec {
+            id: format!("dep_{}", idx + 1),
+            kind: kind.to_string(),
+            sources: vec![src],
+            targets,
+            ..Default::default()
+        });
+    }
+
+    let locks: Vec<LockSpec> = locks_seen
+        .into_iter()
+        .map(|id| LockSpec {
+            kind: if id.starts_with("spin") {
+                "spin".to_string()
+            } else if id.starts_with("sem") {
+                "semaphore".to_string()
+            } else {
+                "mutex".to_string()
+            },
+            id,
+            ..Default::default()
+        })
+        .collect();
+
+    let mut model = SystemModel {
+        name: format!("{stem}_system"),
+        cores: cores.max(1),
         cores_per_cpu: 1,
         time_unit: "cycles".to_string(),
         policy: if locks.is_empty() {

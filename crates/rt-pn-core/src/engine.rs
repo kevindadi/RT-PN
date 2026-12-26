@@ -122,6 +122,7 @@ fn spec(engine: &str) -> Option<Spec> {
         "ptpn" => Some(Spec {
             env_var: "PTPN_BIN",
             dev_binaries: &[
+                "build/bin/ptpn",
                 "build/ptpn/bin/ptpn",
                 "engines/prioritized-tpn/builds/release/bin/ptpn",
                 "cmake-build-debug-mingw/ptpn",
@@ -135,6 +136,7 @@ fn spec(engine: &str) -> Option<Spec> {
         "elf2tdg" => Some(Spec {
             env_var: "ELF2TDG_BIN",
             dev_binaries: &[
+                "build/bin/elf2tdg",
                 "build/cargo/release/elf2tdg",
                 "target/release/elf2tdg",
                 "engines/elf2tdg/target/release/elf2tdg",

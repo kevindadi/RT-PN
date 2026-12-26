@@ -3854,6 +3854,585 @@ pub fn fill_timings_in_file(path: &Path, values: &Value) -> Result<(PathBuf, usi
     Ok((filled_path, filled, remaining_pending))
 }
 
+// ---------------------------------------------------------------------------
+// Interactive Model Editing, Local Validation, Model Diff & ELF Timing Refresh
+// ---------------------------------------------------------------------------
+
+/// Create a starter 2-core real-time system model matching the desktop "New Blank Model" action.
+pub fn create_blank_model(name: &str) -> SystemModel {
+    let mut model = SystemModel {
+        name: if name.trim().is_empty() {
+            "realtime_app".to_string()
+        } else {
+            name.trim().to_string()
+        },
+        cores: 2,
+        cores_per_cpu: 1,
+        time_unit: "ms".to_string(),
+        policy: "fixed_prior_with_resume".to_string(),
+        task_place_capacity: 1,
+        tasks: vec![
+            TaskSpec {
+                id: "sensor".to_string(),
+                kind: "periodic".to_string(),
+                activation: TaskActivation {
+                    period: Some(100.0),
+                    start: true,
+                    ..Default::default()
+                },
+                deadline: Some(100.0),
+                placement: TaskPlacement {
+                    core: Some(0),
+                    allowed: None,
+                },
+                priority: Some(110),
+                segments: vec![TimingSegment {
+                    min: Some(2.0),
+                    max: Some(3.0),
+                    label: "exec".to_string(),
+                    ..Default::default()
+                }],
+                timing: TimingSource::Manual {
+                    provenance: "estimated".to_string(),
+                    method: Some("starter".to_string()),
+                    artifact: None,
+                },
+                ..Default::default()
+            },
+            TaskSpec {
+                id: "control".to_string(),
+                kind: "aperiodic".to_string(),
+                activation: TaskActivation {
+                    end: true,
+                    ..Default::default()
+                },
+                deadline: Some(100.0),
+                placement: TaskPlacement {
+                    core: Some(1),
+                    allowed: None,
+                },
+                priority: Some(100),
+                segments: vec![TimingSegment {
+                    min: Some(3.0),
+                    max: Some(5.0),
+                    label: "exec".to_string(),
+                    ..Default::default()
+                }],
+                timing: TimingSource::Manual {
+                    provenance: "estimated".to_string(),
+                    method: Some("starter".to_string()),
+                    artifact: None,
+                },
+                ..Default::default()
+            },
+        ],
+        edges: vec![DependencySpec {
+            id: "dep_1".to_string(),
+            kind: "seq".to_string(),
+            sources: vec!["sensor".to_string()],
+            targets: vec!["control".to_string()],
+            ..Default::default()
+        }],
+        origin: ModelOrigin {
+            kind: "new".to_string(),
+            path: String::new(),
+            sha256: None,
+        },
+        ..Default::default()
+    };
+    normalize_model(&mut model);
+    model
+}
+
+/// Rename a task and cascade the rename through all dependencies, chains, and IRQs.
+pub fn rename_task_cascade(model: &mut SystemModel, old_id: &str, new_id: &str) -> bool {
+    let trimmed = new_id.trim();
+    if trimmed.is_empty() || trimmed == old_id {
+        return false;
+    }
+    if model.tasks.iter().any(|t| t.id == trimmed) {
+        return false;
+    }
+    let Some(task) = model.tasks.iter_mut().find(|t| t.id == old_id) else {
+        return false;
+    };
+    task.id = trimmed.to_string();
+    for edge in &mut model.edges {
+        for s in &mut edge.sources {
+            if s == old_id {
+                *s = trimmed.to_string();
+            }
+        }
+        for t in &mut edge.targets {
+            if t == old_id {
+                *t = trimmed.to_string();
+            }
+        }
+    }
+    for chain in &mut model.chains {
+        for t in &mut chain.tasks {
+            if t == old_id {
+                *t = trimmed.to_string();
+            }
+        }
+    }
+    for irq in &mut model.interrupts {
+        if irq.task_id.as_deref() == Some(old_id) {
+            irq.task_id = Some(trimmed.to_string());
+        }
+    }
+    true
+}
+
+/// Delete one or more tasks and prune dangling dependency endpoints and chain references.
+pub fn delete_tasks_cascade(model: &mut SystemModel, ids: &[String]) {
+    let drop_set: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+    model.tasks.retain(|t| !drop_set.contains(t.id.as_str()));
+    for edge in &mut model.edges {
+        edge.sources.retain(|s| !drop_set.contains(s.as_str()));
+        edge.targets.retain(|t| !drop_set.contains(t.as_str()));
+    }
+    model
+        .edges
+        .retain(|e| !e.sources.is_empty() && !e.targets.is_empty());
+    for chain in &mut model.chains {
+        chain.tasks.retain(|t| !drop_set.contains(t.as_str()));
+    }
+    model.chains.retain(|c| c.tasks.len() >= 2);
+}
+
+/// Delete a shared lock and re-normalize every task that referenced it (`2*L + 1` segments).
+pub fn delete_lock_cascade(model: &mut SystemModel, lock_id: &str) {
+    model.locks.retain(|l| l.id != lock_id);
+    for task in &mut model.tasks {
+        let before = task.locks.len();
+        task.locks.retain(|l| l != lock_id);
+        if task.locks.len() != before {
+            normalize_task_segments(task);
+        }
+    }
+}
+
+/// Apply a core assignment map (`task_id -> core_idx`) produced by `ptpn allocate`.
+pub fn apply_core_allocation(model: &mut SystemModel, assignment: &HashMap<String, i64>) -> usize {
+    let mut updated = 0usize;
+    let max_core = (model.cores.max(1) - 1) as i64;
+    for task in &mut model.tasks {
+        if let Some(&core) = assignment.get(&task.id) {
+            task.placement.core = Some(core.clamp(0, max_core));
+            task.placement.allowed = None;
+            updated += 1;
+        }
+    }
+    updated
+}
+
+/// Refresh ELF-sourced cycle bounds in an existing `SystemModel` without overwriting
+/// user-edited periods, deadlines, cores, or priorities.
+pub fn refresh_elf_timings_in_model(
+    model: &mut SystemModel,
+    candidates: &crate::binary::ElfSystemCandidates,
+) -> usize {
+    let mut updated = 0usize;
+    for task in &mut model.tasks {
+        let matched_root = match &task.timing {
+            TimingSource::Elf2tdg {
+                root, function_id, ..
+            } => candidates.tasks.iter().find(|r| {
+                r.name == *root
+                    || function_id.as_deref() == Some(r.function_id.as_str())
+                    || r.id == task.id
+            }),
+            _ => None,
+        };
+        if let Some(r) = matched_root {
+            let wcet = r.wcet_cycles.max(1.0);
+            let bcet = r.bcet_cycles.unwrap_or(wcet).clamp(1.0, wcet);
+            let mut is_whole = false;
+            if let TimingSource::Elf2tdg {
+                bcet_cycles,
+                wcet_cycles,
+                frequency_hz,
+                status,
+                split,
+                artifact_sha256,
+                ..
+            } = &mut task.timing
+            {
+                *bcet_cycles = Some(bcet);
+                *wcet_cycles = wcet;
+                *frequency_hz = candidates.frequency_hz;
+                *status = r.status.clone();
+                *artifact_sha256 = candidates.profile_sha256.clone();
+                is_whole = split == "whole";
+            }
+            if is_whole && !task.segments.is_empty() {
+                task.segments[0].min = Some(bcet);
+                task.segments[0].max = Some(wcet);
+            }
+            updated += 1;
+        }
+    }
+    updated
+}
+
+/// Fast synchronous client-side validation rules mirroring `src/model/validate.ts`.
+pub fn validate_model_local(model: &SystemModel, effective_policy: &str) -> Vec<ModelDiagnostic> {
+    let policy = if effective_policy.trim().is_empty() {
+        model.policy.as_str()
+    } else {
+        effective_policy
+    };
+    let mut out = Vec::new();
+    let mut seen_ids: BTreeSet<&str> = BTreeSet::new();
+    let id_re = Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").expect("id regex");
+    let forbids_locks = matches!(policy, "edf" | "fifo" | "llf");
+    let forbids_deps = matches!(policy, "fifo" | "llf");
+    let requires_deadline = matches!(policy, "dm" | "edf" | "llf");
+
+    for task in &model.tasks {
+        let tid = Some(task.id.clone());
+        if task.id.trim().is_empty() {
+            out.push(ModelDiagnostic {
+                code: "E-VAL-200".into(),
+                severity: "error".into(),
+                message: "Task ID cannot be empty.".into(),
+                task_id: tid.clone(),
+                field: Some("id".into()),
+                fix: Some("Assign a non-empty identifier.".into()),
+            });
+        } else {
+            if !seen_ids.insert(task.id.as_str()) {
+                out.push(ModelDiagnostic {
+                    code: "E-VAL-201".into(),
+                    severity: "error".into(),
+                    message: format!("Duplicate task ID `{}`.", task.id),
+                    task_id: tid.clone(),
+                    field: Some("id".into()),
+                    fix: Some("Rename one of the duplicate tasks.".into()),
+                });
+            }
+            if task.id.contains("__") {
+                out.push(ModelDiagnostic {
+                    code: "E-VAL-202".into(),
+                    severity: "error".into(),
+                    message: format!("Task ID `{}` contains reserved `__` sequence.", task.id),
+                    task_id: tid.clone(),
+                    field: Some("id".into()),
+                    fix: Some("Replace `__` with a single underscore.".into()),
+                });
+            }
+            if !id_re.is_match(&task.id) {
+                out.push(ModelDiagnostic {
+                    code: "E-SYN-101".into(),
+                    severity: "error".into(),
+                    message: format!("Task ID `{}` must be a valid identifier.", task.id),
+                    task_id: tid.clone(),
+                    field: Some("id".into()),
+                    fix: Some("Use letters, digits, and underscores only.".into()),
+                });
+            }
+        }
+
+        if task.kind == "periodic" && task.activation.period.unwrap_or(0.0) <= 0.0 {
+            out.push(ModelDiagnostic {
+                code: "E-VAL-206".into(),
+                severity: "error".into(),
+                message: format!("Periodic task `{}` requires a positive period.", task.id),
+                task_id: tid.clone(),
+                field: Some("period".into()),
+                fix: Some("Set period > 0.".into()),
+            });
+        }
+        if task.kind == "sporadic" && task.activation.mit.unwrap_or(0.0) <= 0.0 {
+            out.push(ModelDiagnostic {
+                code: "E-VAL-207".into(),
+                severity: "error".into(),
+                message: format!("Sporadic task `{}` requires a positive minimum inter-arrival time (MIT).", task.id),
+                task_id: tid.clone(),
+                field: Some("mit".into()),
+                fix: Some("Set MIT > 0.".into()),
+            });
+        }
+        if let Some(d) = task.deadline {
+            if d < 0.0 {
+                out.push(ModelDiagnostic {
+                    code: "E-VAL-208".into(),
+                    severity: "error".into(),
+                    message: format!("Task `{}` has a negative deadline ({d}).", task.id),
+                    task_id: tid.clone(),
+                    field: Some("deadline".into()),
+                    fix: Some("Set deadline >= 0.".into()),
+                });
+            }
+        } else if requires_deadline {
+            out.push(ModelDiagnostic {
+                code: "E-UNS-001".into(),
+                severity: "error".into(),
+                message: format!("Policy `{policy}` requires a relative deadline on task `{}`.", task.id),
+                task_id: tid.clone(),
+                field: Some("deadline".into()),
+                fix: Some("Set a positive relative deadline.".into()),
+            });
+        }
+
+        if matches!(&task.placement.allowed, Some(AllowedCores::Any(_))) {
+            out.push(ModelDiagnostic {
+                code: "E-VAL-218".into(),
+                severity: "warning".into(),
+                message: format!(
+                    "Task `{}` uses `core any`; run Core Allocation before verification.",
+                    task.id
+                ),
+                task_id: tid.clone(),
+                field: Some("placement".into()),
+                fix: Some("Assign a fixed core or run Explore Allocations.".into()),
+            });
+        } else if let Some(c) = task.placement.core {
+            if c < 0 || c >= model.cores.max(1) as i64 {
+                out.push(ModelDiagnostic {
+                    code: "E-VAL-209".into(),
+                    severity: "error".into(),
+                    message: format!(
+                        "Task `{}` is assigned to core {c}, out of range 0..{}.",
+                        task.id,
+                        model.cores.saturating_sub(1)
+                    ),
+                    task_id: tid.clone(),
+                    field: Some("placement".into()),
+                    fix: Some("Assign a valid core index or increase CPU cores.".into()),
+                });
+            }
+        }
+
+        if forbids_locks && !task.locks.is_empty() {
+            out.push(ModelDiagnostic {
+                code: "E-UNS-001".into(),
+                severity: "error".into(),
+                message: format!(
+                    "Policy `{policy}` does not support shared locks on task `{}`.",
+                    task.id
+                ),
+                task_id: tid.clone(),
+                field: Some("locks".into()),
+                fix: Some("Remove locks or switch to PIP / PCP / SRP / Fixed Priority.".into()),
+            });
+        }
+
+        for (si, seg) in task.segments.iter().enumerate() {
+            match (seg.min, seg.max) {
+                (None, _) | (_, None) => {
+                    out.push(ModelDiagnostic {
+                        code: "E-VAL-213".into(),
+                        severity: "error".into(),
+                        message: format!(
+                            "Task `{}` segment #{} ({}) has pending timing bounds.",
+                            task.id,
+                            si + 1,
+                            seg.label
+                        ),
+                        task_id: tid.clone(),
+                        field: Some("segments".into()),
+                        fix: Some("Fill min and max execution bounds in Task Inspector.".into()),
+                    });
+                }
+                (Some(lo), Some(hi)) => {
+                    if lo < 0.0 || hi < lo {
+                        out.push(ModelDiagnostic {
+                            code: "E-VAL-212".into(),
+                            severity: "error".into(),
+                            message: format!(
+                                "Task `{}` segment #{} has invalid interval [{lo}, {hi}].",
+                                task.id,
+                                si + 1
+                            ),
+                            task_id: tid.clone(),
+                            field: Some("segments".into()),
+                            fix: Some("Ensure 0 <= min <= max.".into()),
+                        });
+                    }
+                    if policy == "llf" && (hi - lo).abs() > 1e-9 {
+                        out.push(ModelDiagnostic {
+                            code: "E-UNS-001".into(),
+                            severity: "error".into(),
+                            message: format!(
+                                "Event-driven LLF requires deterministic segments (min == max) on `{}`.",
+                                task.id
+                            ),
+                            task_id: tid.clone(),
+                            field: Some("segments".into()),
+                            fix: Some("Set min == max for all segments under LLF.".into()),
+                        });
+                    }
+                }
+            }
+        }
+
+        if let TimingSource::Elf2tdg { status, split, .. } = &task.timing {
+            if !task.locks.is_empty() && split == "whole" {
+                out.push(ModelDiagnostic {
+                    code: "W-ELF-LOCK-SPLIT".into(),
+                    severity: "warning".into(),
+                    message: format!(
+                        "Task `{}` uses whole-task ELF timing across {} lock(s); refine segments manually.",
+                        task.id,
+                        task.locks.len()
+                    ),
+                    task_id: tid.clone(),
+                    field: Some("segments".into()),
+                    fix: Some("Adjust pre/critical-section/post segment bounds in Task Inspector.".into()),
+                });
+            }
+            if status != "bounded" {
+                out.push(ModelDiagnostic {
+                    code: "W-ELF-PARTIAL".into(),
+                    severity: "warning".into(),
+                    message: format!(
+                        "ELF timing bound for `{}` is `{status}` (not fully bounded).",
+                        task.id
+                    ),
+                    task_id: tid.clone(),
+                    field: Some("timing".into()),
+                    fix: Some("Add loop bounds in Binary Step 1 / Step 2 and re-sync ELF cycles.".into()),
+                });
+            }
+        }
+    }
+
+    if forbids_deps && !model.edges.is_empty() {
+        out.push(ModelDiagnostic {
+            code: "E-UNS-001".into(),
+            severity: "error".into(),
+            message: format!("Policy `{policy}` does not support DAG dependencies."),
+            task_id: None,
+            field: Some("edges".into()),
+            fix: Some("Remove dependencies or select another scheduling policy.".into()),
+        });
+    }
+
+    for edge in &model.edges {
+        for ep in edge.sources.iter().chain(edge.targets.iter()) {
+            if !model.tasks.iter().any(|t| t.id == *ep) {
+                out.push(ModelDiagnostic {
+                    code: "E-VAL-204".into(),
+                    severity: "error".into(),
+                    message: format!("Dependency `{}` references unknown task `{ep}`.", edge.id),
+                    task_id: None,
+                    field: Some("edges".into()),
+                    fix: Some("Remove or update the broken dependency.".into()),
+                });
+            }
+        }
+    }
+
+    for chain in &model.chains {
+        if chain.tasks.len() < 2 {
+            out.push(ModelDiagnostic {
+                code: "E-VAL-033".into(),
+                severity: "error".into(),
+                message: format!("Chain `{}` must contain at least 2 tasks.", chain.id),
+                task_id: None,
+                field: Some("chains".into()),
+                fix: Some("Add at least two valid task IDs to the chain.".into()),
+            });
+        }
+        for tid in &chain.tasks {
+            if !model.tasks.iter().any(|t| t.id == *tid) {
+                out.push(ModelDiagnostic {
+                    code: "E-VAL-004".into(),
+                    severity: "error".into(),
+                    message: format!("Chain `{}` references unknown task `{tid}`.", chain.id),
+                    task_id: None,
+                    field: Some("chains".into()),
+                    fix: Some("Update chain task list.".into()),
+                });
+            }
+        }
+    }
+
+    out
+}
+
+pub fn merge_diagnostics(
+    local: Vec<ModelDiagnostic>,
+    remote: Vec<ModelDiagnostic>,
+) -> Vec<ModelDiagnostic> {
+    let mut out = local;
+    for d in remote {
+        let dup = out.iter().any(|e| {
+            e.code == d.code && e.task_id == d.task_id && e.message == d.message
+        });
+        if !dup {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// Human-readable summary of model changes between two snapshots (used in Run Comparison).
+pub fn diff_system_models(prev: &SystemModel, curr: &SystemModel) -> Vec<String> {
+    let mut diffs = Vec::new();
+    if prev.cores != curr.cores {
+        diffs.push(format!("CPU cores: {} -> {}", prev.cores, curr.cores));
+    }
+    if prev.policy != curr.policy {
+        diffs.push(format!("Model policy: {} -> {}", prev.policy, curr.policy));
+    }
+    if prev.time_unit != curr.time_unit {
+        diffs.push(format!("Time unit: {} -> {}", prev.time_unit, curr.time_unit));
+    }
+    if prev.edges.len() != curr.edges.len() {
+        diffs.push(format!("Dependencies: {} -> {}", prev.edges.len(), curr.edges.len()));
+    }
+    let prev_map: HashMap<&str, &TaskSpec> = prev.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+    let curr_map: HashMap<&str, &TaskSpec> = curr.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+    for t in &curr.tasks {
+        if !prev_map.contains_key(t.id.as_str()) {
+            diffs.push(format!("+ Added task `{}`", t.id));
+        }
+    }
+    for t in &prev.tasks {
+        if !curr_map.contains_key(t.id.as_str()) {
+            diffs.push(format!("- Removed task `{}`", t.id));
+        }
+    }
+    for t in &curr.tasks {
+        if let Some(old) = prev_map.get(t.id.as_str()) {
+            let mut changes = Vec::new();
+            if old.kind != t.kind {
+                changes.push(format!("kind {}->{}", old.kind, t.kind));
+            }
+            if old.placement.core != t.placement.core {
+                changes.push(format!("core {:?}->{:?}", old.placement.core, t.placement.core));
+            }
+            if old.priority != t.priority {
+                changes.push(format!("prio {:?}->{:?}", old.priority, t.priority));
+            }
+            if old.activation.period != t.activation.period {
+                changes.push(format!(
+                    "period {:?}->{:?}",
+                    old.activation.period, t.activation.period
+                ));
+            }
+            if old.deadline != t.deadline {
+                changes.push(format!("deadline {:?}->{:?}", old.deadline, t.deadline));
+            }
+            if old.locks != t.locks {
+                changes.push(format!("locks {:?}->{:?}", old.locks, t.locks));
+            }
+            let old_exec: f64 = old.segments.iter().filter_map(|s| s.max).sum();
+            let new_exec: f64 = t.segments.iter().filter_map(|s| s.max).sum();
+            if (old_exec - new_exec).abs() > 1e-6 {
+                changes.push(format!("WCET {old_exec:.1}->{new_exec:.1}"));
+            }
+            if !changes.is_empty() {
+                diffs.push(format!("~ Task `{}`: {}", t.id, changes.join(", ")));
+            }
+        }
+    }
+    diffs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
