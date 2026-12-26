@@ -1,13 +1,12 @@
-# RT-PN unified build entry. Run `just` (or `just --list`) to see the recipes.
+# RT-PN unified build entry. Run `just` (or `just --list`) to see all recipes.
 #
-# Primary desktop app: native Zed GPUI workbench (`crates/rt-pn-gpui` + `crates/rt-pn-core`).
-# Legacy reference app: Tauri 2 + React (`src/` + `src-tauri/`).
-# The two analysis engines are git submodules under engines/:
-#   engines/prioritized-tpn  C++17 / CMake / MSVC static  -> ptpn CLI
-#   engines/elf2tdg          Rust / cargo                 -> elf2tdg CLI
+# Desktop application: native Zed GPUI workbench (`crates/rt-pn-gpui` + `crates/rt-pn-core`).
+# Analysis engines (git submodules under engines/):
+#   engines/prioritized-tpn  C++20 / CMake + Ninja / MSVC static -> ptpn CLI
+#   engines/elf2tdg          Rust / cargo release                -> elf2tdg CLI
 #
 # Machine-local tool paths can be placed in .env.local (see .env.local.example).
-# Scripts under scripts/ do the platform work; this file only sequences them.
+# Scripts under scripts/ are dependency-free Node >= 20 ES modules.
 
 set dotenv-load := true
 set dotenv-filename := ".env.local"
@@ -16,12 +15,11 @@ set windows-shell := ["powershell.exe", "-NoProfile", "-NonInteractive", "-Comma
 default:
     @just --list
 
-# Check the host toolchain and the engine checkouts.
+# Check the host toolchain and engine checkouts.
 doctor:
     node scripts/env.mjs --check
 
-# Write local VS Code CMake Tools presets for engine-only debugging (MinGW).
-# Machine-local files only; the unified `just` build is not affected.
+# Write local VS Code CMake Tools presets for engine-only debugging.
 vscode-setup:
     node scripts/vscode-cmake-setup.mjs
 
@@ -40,31 +38,20 @@ engine-ptpn:
 engine-elf2tdg:
     node scripts/engines.mjs elf2tdg
 
-# Copy the built CLIs into src-tauri/binaries as Tauri sidecars.
+# Stage built engine CLIs into build/bin/.
 stage: engines
     node scripts/stage-sidecars.mjs
 
-# Desktop development with bundled sidecars (Tauri legacy reference).
+# Run the native GPUI workbench in debug mode with staged engines.
 dev: stage
-    npm run tauri dev
-
-# Native GPUI desktop workbench (run debug build with staged sidecars).
-gpui: stage
     cargo run -p rt-pn-gpui
 
-# Release build of the native GPUI desktop workbench.
-gpui-build: stage
-    cargo build -p rt-pn-gpui --release
-
-# Run shared Rust core tests (engines, triage indexer, P-TPN simulator, layout).
-test-core:
-    cargo test -p rt-pn-core
-
-# Release build: frontend + Tauri app + NSIS/MSI installers.
+# Build the optimized release binary (target/release/rt-pn).
 build: stage
-    npm run tauri build
+    cargo build -p rt-pn-gpui --release
+    node scripts/stage-sidecars.mjs
 
-# Full release: installers + portable zip + versions.json.
+# Assemble the self-contained portable package and zip archive under dist/.
 dist: build
     node scripts/package-portable.mjs
 
@@ -72,24 +59,25 @@ dist: build
 versions:
     node scripts/versions.mjs
 
-# Engine tests, shared Rust core tests, desktop backend tests, typecheck and e2e.
-test: test-engines test-core
-    npm run typecheck
-    node scripts/test-desktop.mjs
-    node scripts/e2e.mjs
+# Run shared Rust core tests (engines, report indexer, P-TPN simulator, schema, layout).
+test-core:
+    cargo test --workspace
 
+# Run engine unit and smoke tests.
 test-engines:
     node scripts/test-engines.mjs
 
-# Fast end-to-end smoke test only (requires `just stage`).
+# Fast end-to-end smoke test through staged engine binaries (requires `just stage`).
 e2e:
     node scripts/e2e.mjs
 
+# Full verification suite: engine tests, workspace tests, and e2e smoke test.
+test: test-engines test-core e2e
+
 # Move both engine submodules to the heads of their tracked branches.
-# Review the resulting `git status` before committing the new pins.
 update-engines:
     node scripts/git-engines.mjs update
 
-# Remove build outputs. Engine checkouts and node_modules stay in place.
+# Remove generated build outputs. Engine checkouts remain in place.
 clean:
     node scripts/clean.mjs

@@ -1,6 +1,0 @@
-{
-  "identifier": "default",
-  "description": "Default capability for the RT-PN workbench",
-  "windows": ["main"],
-  "permissions": ["core:default", "dialog:default"]
-}

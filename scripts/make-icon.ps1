@@ -1,15 +1,11 @@
 # Generate the RT-PN source icon (1024x1024 PNG) with System.Drawing.
 #
-# The generated PNG is the input for `tauri icon`, which writes the per-size
-# .ico/.icns/.png set into src-tauri/icons/:
-#
 #   powershell -NoProfile -File scripts/make-icon.ps1
-#   npm run tauri -- icon src-tauri/icons/icon.png
 #
 # Run from the repository root.
 
 param(
-    [string]$Out = "src-tauri/icons/icon.png"
+    [string]$Out = "crates/rt-pn-gpui/assets/icon.png"
 )
 
 Add-Type -AssemblyName System.Drawing

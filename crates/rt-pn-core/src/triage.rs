@@ -50,21 +50,6 @@ impl TriageCategory {
         (1u16 << 10) - 1
     }
 
-    pub const fn label_zh(self) -> &'static str {
-        match self {
-            Self::HeaderOverview => "概览/配置",
-            Self::WcetTiming => "WCET/时序",
-            Self::Function => "函数/任务",
-            Self::Block => "基本块/状态",
-            Self::Instruction => "指令反汇编",
-            Self::CallEdge => "调用/边",
-            Self::ConcurrencyLock => "并发/锁/ISR",
-            Self::Diagnostic => "诊断/假设",
-            Self::AlertViolation => "告警/违规",
-            Self::Other => "其他",
-        }
-    }
-
     pub const fn label_en(self) -> &'static str {
         match self {
             Self::HeaderOverview => "Overview",

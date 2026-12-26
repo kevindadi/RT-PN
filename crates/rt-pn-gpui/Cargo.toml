@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "High-speed GPUI native desktop workbench for RT-PN (10k+ line text triage & interactive P-TPN simulation)"
+description = "Native GPUI desktop workbench for real-time scheduling verification and firmware timing analysis"
+
+[[bin]]
+name = "rt-pn"
+path = "src/main.rs"
 
 [dependencies]
 gpui-kit = "1.1.0"

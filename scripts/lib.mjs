@@ -1,7 +1,7 @@
 // Shared helpers for the RT-PN build scripts.
 //
 // Everything here is dependency-free Node (>= 20) so the same scripts run from
-// `just`, from npm scripts, and in CI without an install step.
+// `just` and in CI without any npm install step.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -32,8 +32,8 @@ export const paths = {
   smoke: path.join(root, "build", "smoke"),
   e2e: path.join(root, "build", "e2e"),
   versions: path.join(root, "build", "versions.json"),
-  sidecars: path.join(root, "src-tauri", "binaries"),
-  tauriTarget: path.join(root, "src-tauri", "target"),
+  sidecars: path.join(root, "build", "bin"),
+  gpuiTarget: path.join(root, "target"),
   dist: path.join(root, "dist"),
   portable: path.join(root, "dist", "rt-pn-portable"),
 };
@@ -86,6 +86,14 @@ export function exists(file) {
 
 export function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
+}
+
+/** Read `[workspace.package] version = "..."` from the root Cargo.toml. */
+export function readWorkspaceVersion() {
+  const manifest = path.join(root, "Cargo.toml");
+  const text = fs.readFileSync(manifest, "utf8");
+  const match = /\[workspace\.package\][\s\S]*?version\s*=\s*"([^"]+)"/.exec(text);
+  return match?.[1] ?? "0.0.0";
 }
 
 /** Run a command with inherited stdio; exit the script on failure. */
@@ -390,7 +398,7 @@ export function detectToolchain({ required = false } = {}) {
     if (gxx) mingwBin = path.dirname(gxx);
   }
 
-  // The release build prefers the MSVC toolchain: it matches the Rust/Tauri
+  // The release build prefers the MSVC toolchain: it matches the Rust/GPUI
   // toolchain and is the only one on this machine that can produce a fully
   // static C++ binary (the CLion-bundled MinGW fails even a hello-world
   // `-static` link). RT_PN_CXX=mingw opts into the MinGW fallback.

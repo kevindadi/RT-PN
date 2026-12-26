@@ -1,5 +1,5 @@
-// End-to-end smoke test through the *staged* sidecars, so it verifies exactly
-// what ships inside the Tauri bundle.
+// End-to-end smoke test through the *staged* engine binaries in build/bin/,
+// verifying the exact CLIs bundled into the portable RT-PN release.
 //
 //   1. elf2tdg  parses the checked-in Cortex-M ELF fixture -> TDG JSON
 //   2. ptpn     analyzes its own TDG example -> PTPN DOT, state graph, metrics
@@ -12,11 +12,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { bin, capture, detectToolchain, ensureDir, exists, log, paths, run, which } from "./lib.mjs";
+import { bin, capture, ensureDir, exists, log, paths, run, which } from "./lib.mjs";
 
-const toolchain = detectToolchain({ required: true });
-const suffix = bin("");
-const sidecar = (name) => path.join(paths.sidecars, `${name}-${toolchain.triple}${suffix}`);
+const sidecar = (name) => path.join(paths.sidecars, bin(name));
 
 const elf2tdg = sidecar("elf2tdg");
 const ptpn = sidecar("ptpn");

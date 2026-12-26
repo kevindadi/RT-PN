@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { ensureDir, envValue, paths, readJson, tryCapture } from "./lib.mjs";
+import { ensureDir, envValue, paths, readWorkspaceVersion, tryCapture } from "./lib.mjs";
 
 function gitInfo(dir) {
   const sha = tryCapture("git", ["-C", dir, "rev-parse", "HEAD"]);
@@ -30,11 +30,10 @@ function toolVersion(command, args) {
 }
 
 export function collectManifest(toolchain) {
-  const packageJson = readJson(path.join(paths.root, "package.json"));
-  const tauriConf = readJson(path.join(paths.root, "src-tauri", "tauri.conf.json"));
+  const version = readWorkspaceVersion();
   return {
     name: "rt-pn",
-    version: tauriConf.version ?? packageJson.version,
+    version,
     builtAt: new Date().toISOString(),
     platform: `${process.platform}-${process.arch}`,
     targetTriple: toolchain.triple,

@@ -5,7 +5,7 @@
 //
 // Usage: node scripts/engines.mjs [all|ptpn|elf2tdg] [--fresh]
 //
-// The C++ toolchain defaults to MSVC (matches the Rust/Tauri toolchain and is
+// The C++ toolchain defaults to MSVC (matches the Rust/GPUI toolchain and is
 // the only one that yields a fully static binary here). RT_PN_CXX=mingw
 // selects the MinGW fallback; note that the CLion-bundled MinGW 15.2 currently
 // cannot link `-static` at all, so the fallback is for diagnostics, not release.

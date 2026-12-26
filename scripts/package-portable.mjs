@@ -1,9 +1,9 @@
 // Assemble the portable package:
 //
 //   dist/rt-pn-portable/
-//     rt-pn.exe                      Tauri desktop app
+//     rt-pn.exe                      Native GPUI desktop workbench
 //     bin/ptpn.exe, bin/elf2tdg.exe  engine CLIs (staged sidecars)
-//     example/                       TDG / RTSL samples and an ELF fixture
+//     examples/                      TDG / RTSL samples and ELF fixtures
 //     run-rt-pn.cmd                  launcher that wires the env vars
 //     README.txt
 //     versions.json                  written by scripts/versions.mjs
@@ -13,15 +13,23 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { bin, detectToolchain, ensureDir, exists, log, paths, readJson, run, which } from "./lib.mjs";
+import {
+  bin,
+  detectToolchain,
+  ensureDir,
+  exists,
+  log,
+  paths,
+  readWorkspaceVersion,
+  run,
+  which,
+} from "./lib.mjs";
 import { collectManifest, writeManifest } from "./manifest.mjs";
 
 const toolchain = detectToolchain({ required: true });
-const packageJson = readJson(path.join(paths.root, "package.json"));
-const tauriConf = readJson(path.join(paths.root, "src-tauri", "tauri.conf.json"));
-const version = tauriConf.version ?? packageJson.version;
+const version = readWorkspaceVersion();
 
-const appBinary = path.join(paths.tauriTarget, "release", bin("rt-pn"));
+const appBinary = path.join(paths.gpuiTarget, "release", bin("rt-pn"));
 if (!exists(appBinary)) {
   console.error(`error: missing ${appBinary}\n  run \`just build\` first`);
   process.exit(1);
@@ -29,7 +37,7 @@ if (!exists(appBinary)) {
 
 function copyInto(source, relativeTarget) {
   if (!exists(source)) {
-    console.warn(`warning: sample not found, skipping: ${source}`);
+    console.warn(`warning: file not found, skipping: ${source}`);
     return;
   }
   const target = path.join(paths.portable, relativeTarget);
@@ -39,17 +47,10 @@ function copyInto(source, relativeTarget) {
 
 fs.rmSync(paths.portable, { recursive: true, force: true });
 ensureDir(path.join(paths.portable, "bin"));
-ensureDir(path.join(paths.portable, "example"));
 
 copyInto(appBinary, bin("rt-pn"));
-copyInto(
-  path.join(paths.sidecars, `ptpn-${toolchain.triple}${bin("")}`),
-  path.join("bin", bin("ptpn")),
-);
-copyInto(
-  path.join(paths.sidecars, `elf2tdg-${toolchain.triple}${bin("")}`),
-  path.join("bin", bin("elf2tdg")),
-);
+copyInto(path.join(paths.sidecars, bin("ptpn")), path.join("bin", bin("ptpn")));
+copyInto(path.join(paths.sidecars, bin("elf2tdg")), path.join("bin", bin("elf2tdg")));
 
 function copyTree(source, relativeTarget) {
   if (!exists(source)) {
@@ -70,9 +71,9 @@ const launcher = [
   'cd /d "%~dp0"',
   'set "PTPN_BIN=%~dp0bin\\ptpn.exe"',
   'set "ELF2TDG_BIN=%~dp0bin\\elf2tdg.exe"',
+  'set "PTPN_EXAMPLES_DIR=%~dp0examples"',
   'if not defined PTPN_ARTIFACT_DIR set "PTPN_ARTIFACT_DIR=%~dp0artifacts"',
   'if not exist "%~dp0artifacts" mkdir "%~dp0artifacts"',
-  'if not defined RT_PN_WEBVIEW_DATA_DIR set "RT_PN_WEBVIEW_DATA_DIR=%~dp0webview2"',
   'start "" "%~dp0rt-pn.exe" %*',
   "",
 ].join("\r\n");
@@ -84,23 +85,21 @@ const readme = [
   "",
   `Version: ${version}   (${toolchain.triple})`,
   "",
-  "Run:  run-rt-pn.cmd  [optional-model-path]",
+  "Run:  run-rt-pn.cmd  [optional-model-or-elf-path]",
   "",
   "Contents:",
-  "  rt-pn.exe          Tauri/React desktop workbench",
-  "  bin\\ptpn.exe       real-time scheduling analyzer (PTPN / WCRT / deadlock)",
-  "  bin\\elf2tdg.exe    ELF -> Task Dependency Graph extractor",
-  "  examples\\ptpn      RTSL/TDG samples (diagnostics, benchmarks, introduction)",
-  "  examples\\elf2tdg   ELF fixtures and elf2tdg sample artifacts",
-  "  versions.json      exact engine commits and tool versions used for this build",
+  "  rt-pn.exe          Native GPUI desktop workbench",
+  "  bin\\ptpn.exe       Real-time scheduling analyzer (PTPN / WCRT / deadlock)",
+  "  bin\\elf2tdg.exe    ELF -> CFG and static WCET extractor",
+  "  examples\\ptpn      RTSL / TDG / DOT scheduling examples",
+  "  examples\\elf2tdg   ELF fixtures and board timing profiles",
+  "  versions.json      Exact engine commits and tool versions for this build",
   "",
-  "The launcher points PTPN_BIN/ELF2TDG_BIN at the bundled CLIs and keeps the",
-  "WebView2 profile and analysis artifacts inside this folder.",
+  "The launcher points PTPN_BIN, ELF2TDG_BIN, and PTPN_EXAMPLES_DIR at the",
+  "bundled binaries and keeps analysis artifacts inside this folder.",
   "",
   "Requirements:",
-  "  - Microsoft Edge WebView2 (included with Windows 11; install the Evergreen",
-  "    Runtime on older Windows).",
-  "  - Windows x64.",
+  "  - Windows x64 (Direct3D 11 GPU or software adapter; no WebView2 required).",
   "",
   "Source and documentation: https://github.com/kevindadi/RT-PN",
   "",

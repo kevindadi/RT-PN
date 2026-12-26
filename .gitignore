@@ -1,20 +1,7 @@
 /target
-/node_modules
 /dist
-/.vite
 /.rt-pn-artifacts
-/src-tauri/target
-/src-tauri/gen
-*.log
-
-/src-tauri/.webview2*
-
-/.webview2*
-
 **/.rt-pn-artifacts
-
-# Unified build outputs
 /build
-/src-tauri/binaries
 /.env.local
-
+*.log
