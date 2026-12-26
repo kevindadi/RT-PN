@@ -1,4 +1,5 @@
 mod app;
+mod ptpn_metrics_panel;
 mod ptpn_sim_view;
 mod theme;
 mod triage_view;

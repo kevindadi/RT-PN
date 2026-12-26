@@ -998,6 +998,42 @@ mod tests {
         let md = doc.export_triage_markdown();
         assert!(md.contains("[ISSUE]"));
         assert!(md.contains("Check recursive handler"));
+
+        // Verify triage session save/restore & alert progress
+        let (total_alerts, done_before) = doc.alert_triage_progress();
+        assert_eq!(total_alerts, 2); // partial (Warn) + unbounded (Error)
+        assert_eq!(done_before, 1);
+
+        let session_json = doc.to_session_json().expect("serialize session");
+        let mut reloaded = TriageDocument::from_text(
+            "demo.txt",
+            None,
+            "WCET\n====\n  root main  status=partial  cycles=120.0\n  root isr  status=unbounded\n"
+                .to_string(),
+        );
+        let applied = reloaded.apply_session_json(&session_json).expect("apply session");
+        assert_eq!(applied, 1);
+        assert_eq!(reloaded.marks.get(&3), Some(&ReviewMark::Flagged));
+        assert_eq!(
+            reloaded.notes.get(&3).map(String::as_str),
+            Some("Check recursive handler")
+        );
+
+        // Verify baseline diff report highlights added and removed lines
+        let next = TriageDocument::from_text(
+            "demo_v2.txt",
+            None,
+            "WCET\n====\n  root main  status=bounded  cycles=90.0\n  root isr  status=unbounded\n  [error] deadline miss on task_fast\n"
+                .to_string(),
+        );
+        let diff = next.build_diff_report(&doc);
+        assert!(diff.contains("# REPORT DIFF SUMMARY"));
+        assert!(diff.contains("demo.txt"));
+        assert!(diff.contains("demo_v2.txt"));
+        assert!(diff.contains("ADDED / CHANGED IN CURRENT"));
+        assert!(diff.contains("deadline miss"));
+        assert!(diff.contains("REMOVED FROM BASELINE"));
+        assert!(diff.contains("status=partial"));
     }
 
     #[test]

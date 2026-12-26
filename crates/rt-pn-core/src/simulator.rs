@@ -280,6 +280,35 @@ impl ScgSimulator {
         }
     }
 
+    pub fn current_vertex(&self) -> Option<usize> {
+        self.history.get(self.cursor).map(|h| h.vertex)
+    }
+
+    pub fn visited_vertices(&self) -> HashSet<usize> {
+        self.history[..=self.cursor.min(self.history.len().saturating_sub(1))]
+            .iter()
+            .map(|h| h.vertex)
+            .collect()
+    }
+
+    pub fn deadlock_vertices(&self) -> &HashSet<usize> {
+        &self.deadlock_vertices
+    }
+
+    /// Fire an outgoing edge leading directly to `target_vertex` from the current vertex.
+    pub fn fire_to_vertex(&mut self, target_vertex: usize) -> bool {
+        let Some(curr) = self.history.get(self.cursor) else {
+            return false;
+        };
+        if let Some(&edge_idx) = self.out_edges[curr.vertex]
+            .iter()
+            .find(|&&ei| self.scg.edges[ei].to == target_vertex)
+        {
+            return self.fire_edge(edge_idx);
+        }
+        false
+    }
+
     pub fn snapshot(&self) -> SimViewSnapshot {
         let Some(curr) = self.history.get(self.cursor) else {
             return empty_snapshot(SimMode::ScgExact);
@@ -1172,8 +1201,16 @@ mod tests {
 
         let mut scg_sim = ScgSimulator::from_analysis(&res);
         assert!(scg_sim.is_available());
+        let start_v = scg_sim.current_vertex().expect("start vertex");
+        assert!(scg_sim.visited_vertices().contains(&start_v));
         assert!(scg_sim.auto_step());
         assert_eq!(scg_sim.snapshot().step_index, 1);
+        let next_v = scg_sim.current_vertex().expect("next vertex");
+        assert!(scg_sim.step_back());
+        assert_eq!(scg_sim.current_vertex(), Some(start_v));
+        // Direct click-on-SCG-node step
+        assert!(scg_sim.fire_to_vertex(next_v));
+        assert_eq!(scg_sim.current_vertex(), Some(next_v));
 
         let mut tok_sim = TokenGameSimulator::from_petri(&res.net);
         assert!(tok_sim.is_available());

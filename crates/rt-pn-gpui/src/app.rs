@@ -7,7 +7,7 @@ use rt_pn_core::{EngineHealth, probe_all_engines};
 
 use crate::ptpn_sim_view::{PtpnSimView, SendReportEvent};
 use crate::theme;
-use crate::triage_view::TriageView;
+use crate::triage_view::{BridgeElfEvent, TriageView};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActiveWorkspace {
@@ -30,11 +30,19 @@ impl RtPnApp {
         let triage = cx.new(|cx| TriageView::new(zh, window, cx));
         let ptpn = cx.new(|cx| PtpnSimView::new(zh, cx));
 
-        let sub = cx.subscribe(&ptpn, |this, _, ev: &SendReportEvent, cx| {
+        let sub_report = cx.subscribe(&ptpn, |this, _, ev: &SendReportEvent, cx| {
             this.triage.update(cx, |view, cx| {
                 view.load_document(ev.title.clone(), None, ev.text.clone(), cx);
             });
             this.active = ActiveWorkspace::TextTriage;
+            cx.notify();
+        });
+
+        let sub_bridge = cx.subscribe(&triage, |this, _, ev: &BridgeElfEvent, cx| {
+            this.ptpn.update(cx, |view, cx| {
+                view.load_bridged_elf_candidates(ev.candidates.clone(), cx);
+            });
+            this.active = ActiveWorkspace::PtpnSimulator;
             cx.notify();
         });
 
@@ -56,7 +64,7 @@ impl RtPnApp {
             engines: Vec::new(),
             triage,
             ptpn,
-            _subs: vec![sub],
+            _subs: vec![sub_report, sub_bridge],
         }
     }
 
