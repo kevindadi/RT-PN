@@ -191,6 +191,7 @@ fn augmented_path(program: &Path) -> OsString {
     env::join_paths(entries).unwrap_or_default()
 }
 
+#[allow(dead_code)]
 fn which(name: &str) -> Option<PathBuf> {
     let paths = env::var_os("PATH")?;
     for directory in env::split_paths(&paths) {
@@ -202,6 +203,7 @@ fn which(name: &str) -> Option<PathBuf> {
     None
 }
 
+#[allow(dead_code)]
 fn find_dot() -> Option<PathBuf> {
     if let Ok(value) = env::var("DOT") {
         let path = PathBuf::from(value);
@@ -649,6 +651,7 @@ fn cfg_json_args(input: &Path, output: &Path, options: &BinaryOptions) -> Vec<St
     args
 }
 
+#[allow(dead_code)]
 fn cfg_dot_args(input: &Path, output: &Path, options: &BinaryOptions) -> Vec<String> {
     let mut args = vec![
         "--view".to_string(),
@@ -919,6 +922,46 @@ fn function_cfg_payload(
         json_path: json_path.display().to_string(),
         warnings,
     }
+}
+
+/// Run `elf2tdg --view cfg --format text` to emit the full deterministic
+/// human-readable CFG/WCET report (often tens of thousands of lines on real
+/// firmware) for high-speed categorized text triage.
+pub fn export_text_report(
+    elf: &Path,
+    options: &BinaryOptions,
+    all_functions: bool,
+) -> Result<(PathBuf, String), String> {
+    let options = effective_options(options);
+    let program = resolve_elf2tdg().ok_or_else(|| {
+        "elf2tdg CLI not found. Set ELF2TDG_BIN, or build it with `just engines`.".to_string()
+    })?;
+    let directory = artifact_dir(elf)?;
+    fs::create_dir_all(&directory).map_err(|error| {
+        format!(
+            "cannot create artifact directory {}: {error}",
+            directory.display()
+        )
+    })?;
+    let stem = sanitized_stem(elf);
+    let report_path = directory.join(format!("{stem}.cfg-report.txt"));
+    let mut args = vec![
+        "--view".to_string(),
+        "cfg".to_string(),
+        "--format".to_string(),
+        "text".to_string(),
+        "--output".to_string(),
+        report_path.display().to_string(),
+    ];
+    if all_functions {
+        args.push("--all-functions".to_string());
+    }
+    args.extend(analysis_args(&options));
+    args.push(elf.display().to_string());
+    run_tool(&program, &args)?;
+    let text = fs::read_to_string(&report_path)
+        .map_err(|error| format!("cannot read {}: {error}", report_path.display()))?;
+    Ok((report_path, text))
 }
 
 /// Run the full ELF -> readable ELF -> CFG (+ preview image) workflow.
@@ -1640,6 +1683,7 @@ mod tests {
         let unique = NEXT_TEST_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
+            .join("..")
             .join("build")
             .join(format!(
                 "elf-workflow-test-{}-{unique}",
@@ -1717,6 +1761,7 @@ mod tests {
     fn analyzes_the_checked_in_example_elf() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
+            .and_then(Path::parent)
             .expect("repository root");
         let program = root.join("build/cargo/release").join(bin("elf2tdg"));
         let fixture = root.join(
@@ -1772,7 +1817,7 @@ mod tests {
     #[test]
     fn opens_function_evidence_from_a_saved_run() {
         let artifact = Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../examples/elf2tdg/cortex-m0-isr/artifacts/cfg-main.json",
+            "../../examples/elf2tdg/cortex-m0-isr/artifacts/cfg-main.json",
         );
         let cfg = function_cfg_from_run(&artifact, "main").expect("saved entry point");
         assert_eq!(cfg.name, "main");
@@ -1789,6 +1834,7 @@ mod tests {
     fn exports_a_single_function_with_instructions() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
+            .and_then(Path::parent)
             .expect("repository root");
         let program = root.join("build/cargo/release").join(bin("elf2tdg"));
         let fixture = root.join(

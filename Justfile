@@ -43,9 +43,21 @@ engine-elf2tdg:
 stage: engines
     node scripts/stage-sidecars.mjs
 
-# Desktop development with bundled sidecars.
+# Desktop development with bundled sidecars (Tauri legacy reference).
 dev: stage
     npm run tauri dev
+
+# Native GPUI desktop workbench (run debug build with staged sidecars).
+gpui: stage
+    cargo run -p rt-pn-gpui
+
+# Release build of the native GPUI desktop workbench.
+gpui-build: stage
+    cargo build -p rt-pn-gpui --release
+
+# Run shared Rust core tests (engines, triage indexer, P-TPN simulator, layout).
+test-core:
+    cargo test -p rt-pn-core
 
 # Release build: frontend + Tauri app + NSIS/MSI installers.
 build: stage

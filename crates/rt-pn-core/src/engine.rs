@@ -122,6 +122,8 @@ fn spec(engine: &str) -> Option<Spec> {
         "ptpn" => Some(Spec {
             env_var: "PTPN_BIN",
             dev_binaries: &[
+                "build/ptpn/bin/ptpn",
+                "engines/prioritized-tpn/builds/release/bin/ptpn",
                 "cmake-build-debug-mingw/ptpn",
                 "cmake-build-release-mingw/ptpn",
                 "cmake-build-desktop-mingw/ptpn",
@@ -278,6 +280,7 @@ mod tests {
     impl Fixture {
         fn new(tag: &str) -> Self {
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
                 .join("..")
                 .join("build")
                 .join(format!("engine-locate-{tag}-{}", std::process::id()));

@@ -3514,6 +3514,7 @@ mod tests {
     fn imports_checked_in_rtsl_json_and_dot_examples() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
+            .and_then(Path::parent)
             .expect("repo root");
         let demo = import_file(&root.join("examples/ptpn/introduction/demo.rtsl"))
             .expect("import demo.rtsl");
@@ -3547,6 +3548,7 @@ mod tests {
     fn bridges_elf2tdg_candidates_into_analyzable_ptpn_model() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
+            .and_then(Path::parent)
             .expect("repo root");
         let cfg_artifact = root
             .join("examples/elf2tdg/rust-concurrency/artifacts/cfg-analysis-main.json");

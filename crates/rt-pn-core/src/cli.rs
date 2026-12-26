@@ -57,7 +57,7 @@ fn writable_directory(path: PathBuf) -> Option<PathBuf> {
     Some(path)
 }
 
-pub(crate) fn artifact_directory() -> Result<PathBuf, String> {
+pub fn artifact_directory() -> Result<PathBuf, String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(path) = std::env::var("PTPN_ARTIFACT_DIR") {
         candidates.push(PathBuf::from(path));
@@ -436,7 +436,7 @@ pub fn run_analysis(
     result
 }
 
-pub(crate) fn augmented_path(cli: &Path) -> std::ffi::OsString {
+pub fn augmented_path(cli: &Path) -> std::ffi::OsString {
     let mut entries: Vec<PathBuf> = Vec::new();
     if let Some(parent) = cli.parent() {
         entries.push(parent.to_path_buf());

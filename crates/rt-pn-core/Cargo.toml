@@ -1,0 +1,13 @@
+[package]
+name = "rt-pn-core"
+version.workspace = true
+edition = "2021"
+authors.workspace = true
+license.workspace = true
+description = "Core real-time analysis orchestration, text triage indexer, and P-TPN simulation kernel for RT-PN"
+
+[dependencies]
+regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

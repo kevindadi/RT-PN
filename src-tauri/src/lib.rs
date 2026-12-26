@@ -1,12 +1,6 @@
-mod binary;
-mod cli;
-mod dot;
-mod engine;
-mod graph;
-mod model;
-mod system_model;
-mod workbench;
-mod workspace;
+pub use rt_pn_core::{
+    binary, cli, dot, engine, graph, model, system_model, workbench, workspace,
+};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
